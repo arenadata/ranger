@@ -35,15 +35,18 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Setup JDK 11
+      - name: Setup build JDKs
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 11
+          java-version: |
+            11
+            21
+            25
           server-id: arenadata
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN
       - name: Maven Deploy
-        run: mvn ${{ env.MAVEN_ARGS }} --batch-mode deploy
+        run: bash .github/scripts/build-ranger.sh deploy $MAVEN_ARGS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
