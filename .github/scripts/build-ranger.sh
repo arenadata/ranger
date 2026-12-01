@@ -36,14 +36,22 @@ core_exclusions="!${hive_modules//,/,!},!plugin-trino,!distro"
 # Install each stage's artifacts in the same Maven repository for downstream modules.
 # Keep the default reactor profiles, including native modules enabled on this runner.
 JAVA_HOME="$JAVA_HOME_11_X64" PATH="$JAVA_HOME_11_X64/bin:$PATH" \
-  mvn "$@" -pl "$core_exclusions" "$goal"
+  mvn "$@" -pl "$core_exclusions" install
 
 JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH" \
-  mvn "$@" -pl "$hive_modules" "$goal"
+  mvn "$@" -pl "$hive_modules" install
 
 # Trino SPI uses Java 25 bytecode, which requires a newer SpotBugs than Ranger's default.
 JAVA_HOME="$JAVA_HOME_25_X64" PATH="$JAVA_HOME_25_X64/bin:$PATH" \
-  mvn "$@" -pl plugin-trino -Dspotbugs.plugin.version=4.9.8.3 "$goal"
+  mvn "$@" -pl plugin-trino -Dspotbugs.plugin.version=4.9.8.3 install
 
+# The assembly descriptors use moduleSets and need their modules in the reactor.
+# Package the existing class files without recompiling or rerunning module checks on this JDK.
+package_args=(-Dmaven.main.skip=true -Dmaven.test.skip=true -DskipTests=true -DskipJSTests=true
+              -Dcheckstyle.skip=true -Djacoco.skip=true -Dpmd.skip=true -Drat.skip=true
+              -Dspotbugs.skip=true -Denunciate.skip=true -Dmaven.javadoc.skip=true)
+if [[ $goal == deploy ]]; then
+  package_args+=(-Dmaven.install.skip=true -DdeployAtEnd=true)
+fi
 JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH" \
-  mvn "$@" -pl distro "$goal"
+  mvn "$@" "${package_args[@]}" "$goal"

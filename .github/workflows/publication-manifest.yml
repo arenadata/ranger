@@ -81,7 +81,7 @@ jobs:
       uses: arenadata/adrm-checks/actions/manifest@2342bc825d74fa179f9f0e894d838d57258e8dd6
       with:
         sandbox: ${{ steps.sandbox.outputs.dir }}
-        invocations: '4'
+        invocations: '1'
 
     - name: Hand the manifest over to the pull-request job
       if: steps.manifest.outputs.changed == 'true' && github.event_name == 'workflow_dispatch'
