@@ -224,7 +224,7 @@
         <trino.guice.version>7.0.0</trino.guice.version>
         <trino.re2j.version>1.1</trino.re2j.version>
         <trino.validation-api.version>2.0.1.Final</trino.validation-api.version>
-        <trino.version>481.3-4.5.0-2</trino.version>
+        <trino.version>481.3-4.5.0-0</trino.version>
         <velocity.version>2.3</velocity.version>
         <zookeeper.version>3.9.5.3-4.5.0-2</zookeeper.version>
     </properties>
@@ -828,6 +828,13 @@
         <repository>
             <id>arenadata</id>
             <url>https://maven.pkg.github.com/arenadata/*</url>
+        </repository>
+        <repository>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+            <id>arenadata-public</id>
+            <url>https://maven.arenadata.io/public/</url>
         </repository>
         <repository>
             <id>jetbrains-pty4j</id>
