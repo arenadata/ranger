@@ -159,12 +159,24 @@ public class RangerAccessRequestUtil {
 	}
 
 	/**
-	 * Stores the owner token to be read from the resource only when a policy resource refers to it: some plugins look the
-	 * resource owner up with a remote call. An unknown or empty owner leaves the token as is.
+	 * Stores the owner token to be read from the resource only when it is used: some plugins look the resource owner up
+	 * with a remote call. If the resource has no owner, the token keeps the owner set before, for example by the plugin.
 	 */
 	public static void setOwnerInContext(Map<String, Object> context, RangerAccessResource resource) {
-		Supplier<String> owner = () -> StringUtils.defaultIfEmpty(resource.getOwnerUser(), null);
-		setTokenInContext(context, KEY_OWNER, owner);
+		Object previousOwner = context.get(KEY_TOKEN_NAMESPACE + KEY_OWNER);
+
+		if (previousOwner instanceof ResourceOwnerToken && ((ResourceOwnerToken) previousOwner).resource == resource) {
+			return;
+		}
+
+		setTokenInContext(context, KEY_OWNER, new ResourceOwnerToken(resource, previousOwner));
+	}
+
+	/**
+	 * Returns the value of a request context entry, resolving a token that is read only when used, such as the owner.
+	 */
+	public static Object resolveContextValue(Object value) {
+		return value instanceof Supplier ? ((Supplier<?>) value).get() : value;
 	}
 
 	public static String getCurrentUserFromContext(Map<String, Object> context) {
@@ -178,12 +190,11 @@ public class RangerAccessRequestUtil {
 	}
 
 	/**
-	 * Returns the token value; a token stored as a supplier is resolved on each call.
+	 * Returns the token value; a token read only when used is resolved on each call.
 	 */
 	public static Object getTokenFromContext(Map<String, Object> context, String tokenName) {
 		String tokenNameWithNamespace = KEY_TOKEN_NAMESPACE + tokenName;
-		Object ret = MapUtils.isNotEmpty(context) ? context.get(tokenNameWithNamespace) : null;
-		return ret instanceof Supplier ? ((Supplier<?>) ret).get() : ret;
+		return resolveContextValue(MapUtils.isNotEmpty(context) ? context.get(tokenNameWithNamespace) : null);
 	}
 
 	public static void setCurrentUserRolesInContext(Map<String, Object> context, Set<String> roles) {
@@ -429,6 +440,38 @@ public class RangerAccessRequestUtil {
 			}
 
 			results.putIfAbsent(accessType, result);
+		}
+	}
+
+	/**
+	 * The owner token of a request: resolves to the owner of the resource when read, or to the owner token set before if
+	 * the resource has no owner. Its string form is the owner name, for the readers that take context values as strings.
+	 */
+	private static final class ResourceOwnerToken implements Supplier<String> {
+		private final RangerAccessResource resource;
+		private final Object               previousOwner;
+
+		private ResourceOwnerToken(RangerAccessResource resource, Object previousOwner) {
+			this.resource      = resource;
+			this.previousOwner = previousOwner;
+		}
+
+		@Override
+		public String get() {
+			String owner = StringUtils.defaultIfEmpty(resource.getOwnerUser(), null);
+
+			if (owner == null) {
+				Object previous = resolveContextValue(previousOwner);
+
+				owner = previous != null ? previous.toString() : null;
+			}
+
+			return owner;
+		}
+
+		@Override
+		public String toString() {
+			return String.valueOf(get());
 		}
 	}
 }

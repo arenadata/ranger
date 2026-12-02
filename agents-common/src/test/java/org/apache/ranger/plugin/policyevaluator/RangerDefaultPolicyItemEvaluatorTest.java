@@ -27,11 +27,14 @@ import static org.mockito.Mockito.when;
 
 import java.util.Collections;
 
+import org.apache.ranger.plugin.conditionevaluator.RangerScriptConditionEvaluator;
 import org.apache.ranger.plugin.model.RangerPolicy;
 import org.apache.ranger.plugin.model.RangerPolicy.RangerPolicyItem;
 import org.apache.ranger.plugin.model.RangerPolicy.RangerPolicyItemAccess;
+import org.apache.ranger.plugin.model.RangerPolicy.RangerPolicyItemCondition;
 import org.apache.ranger.plugin.model.RangerServiceDef;
 import org.apache.ranger.plugin.model.RangerServiceDef.RangerAccessTypeDef;
+import org.apache.ranger.plugin.model.RangerServiceDef.RangerPolicyConditionDef;
 import org.apache.ranger.plugin.model.validation.RangerServiceDefHelper;
 import org.apache.ranger.plugin.policyengine.RangerAccessRequest;
 import org.apache.ranger.plugin.policyengine.RangerAccessRequestImpl;
@@ -45,6 +48,8 @@ import org.junit.Test;
  * some plugins resolve the owner lazily with a remote call.
  */
 public class RangerDefaultPolicyItemEvaluatorTest {
+	private static final String SCRIPT_CONDITION = "expression";
+
 	@Test
 	public void testOwnerIsReadOnlyForOwnerMacroItem() {
 		RangerPolicyItemEvaluator evaluator = createEvaluator("alice");
@@ -62,16 +67,54 @@ public class RangerDefaultPolicyItemEvaluatorTest {
 	}
 
 	/**
+	 * The JSON context of a script that reads only the user is built without the resource owner.
+	 */
+	@Test
+	public void testOwnerIsNotReadForUserScriptCondition() {
+		CountingOwnerResource resource = new CountingOwnerResource("bob");
+
+		assertTrue(createEvaluator("alice", "_ctx.request.user == 'alice'").isMatch(createRequest(resource, "alice")));
+		assertFalse(createEvaluator("alice", "_ctx.request.user == 'dave'").isMatch(createRequest(resource, "alice")));
+		assertEquals(0, resource.ownerReads);
+	}
+
+	@Test
+	public void testOwnerIsReadForOwnerScriptCondition() {
+		RangerPolicyItemEvaluator evaluator = createEvaluator("alice", "_ctx.request.resource._ownerUser == 'bob'");
+
+		assertTrue(evaluator.isMatch(createRequest(new CountingOwnerResource("bob"), "alice")));
+		assertFalse(evaluator.isMatch(createRequest(new CountingOwnerResource("carol"), "alice")));
+	}
+
+	/**
 	 * Creates an initialized allow item evaluator that grants select to the given user.
 	 */
 	private static RangerPolicyItemEvaluator createEvaluator(String user) {
+		return createEvaluator(user, null);
+	}
+
+	/**
+	 * Creates an initialized allow item evaluator that grants select to the given user if the script condition, when
+	 * given, is true.
+	 */
+	private static RangerPolicyItemEvaluator createEvaluator(String user, String conditionScript) {
 		RangerServiceDef serviceDef = new RangerServiceDef();
 		serviceDef.setAccessTypes(Collections.singletonList(new RangerAccessTypeDef("select")));
+
+		RangerPolicyConditionDef conditionDef = new RangerPolicyConditionDef();
+		conditionDef.setItemId(1L);
+		conditionDef.setName(SCRIPT_CONDITION);
+		conditionDef.setEvaluator(RangerScriptConditionEvaluator.class.getName());
+		serviceDef.setPolicyConditions(Collections.singletonList(conditionDef));
 
 		RangerPolicy policy = new RangerPolicy();
 		policy.setId(1L);
 
 		RangerPolicyItem policyItem = new RangerPolicyItem(Collections.singletonList(new RangerPolicyItemAccess("select")), Collections.singletonList(user), null, null, null, false);
+
+		if (conditionScript != null) {
+			policyItem.setConditions(Collections.singletonList(new RangerPolicyItemCondition(SCRIPT_CONDITION, Collections.singletonList(conditionScript))));
+		}
 
 		RangerPolicyEngineOptions options = mock(RangerPolicyEngineOptions.class);
 		when(options.getServiceDefHelper()).thenReturn(mock(RangerServiceDefHelper.class));
@@ -96,7 +139,7 @@ public class RangerDefaultPolicyItemEvaluatorTest {
 		private final String owner;
 		private int ownerReads;
 
-		CountingOwnerResource(String owner) {
+		private CountingOwnerResource(String owner) {
 			this.owner = owner;
 		}
 
