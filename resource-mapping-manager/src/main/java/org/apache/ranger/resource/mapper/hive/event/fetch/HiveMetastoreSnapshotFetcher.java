@@ -113,7 +113,7 @@ public class HiveMetastoreSnapshotFetcher extends BaseHiveMetastoreFetcher {
     private void snapshotMetastore(long diffId) throws TException {
         for (String catalog : metaStoreClient.getCatalogs()) {
             for (String dbName : metaStoreClient.getAllDatabases(catalog)) {
-                Database database = metaStoreClient.getDatabase(dbName);
+                Database database = metaStoreClient.getDatabase(catalog, dbName);
                 outputQueue.add(toCreateDiff(catalog, database, diffId));
 
                 List<String> allTables = metaStoreClient.getAllTables(catalog, dbName);
