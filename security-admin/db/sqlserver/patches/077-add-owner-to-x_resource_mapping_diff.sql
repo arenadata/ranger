@@ -14,12 +14,12 @@
 -- limitations under the License.
 
 GO
-IF NOT EXISTS(select * from INFORMATION_SCHEMA.columns where table_name = 'x_resource_mapping_diff' and column_name = 'old_owner')
+IF NOT EXISTS(select * from INFORMATION_SCHEMA.columns where table_schema = 'dbo' and table_name = 'x_resource_mapping_diff' and column_name = 'old_owner')
 BEGIN
         ALTER TABLE [dbo].[x_resource_mapping_diff] ADD [old_owner] [varchar](767) DEFAULT NULL;
 END
 GO
-IF NOT EXISTS(select * from INFORMATION_SCHEMA.columns where table_name = 'x_resource_mapping_diff' and column_name = 'new_owner')
+IF NOT EXISTS(select * from INFORMATION_SCHEMA.columns where table_schema = 'dbo' and table_name = 'x_resource_mapping_diff' and column_name = 'new_owner')
 BEGIN
         ALTER TABLE [dbo].[x_resource_mapping_diff] ADD [new_owner] [varchar](767) DEFAULT NULL;
 END

@@ -19,12 +19,12 @@ RETURNS void AS $$
 DECLARE
  v_column_exists integer := 0;
 BEGIN
- select count(*) into v_column_exists from pg_attribute where attrelid in(select oid from pg_class where relname='x_resource_mapping_diff') and attname='old_owner';
+ select count(*) into v_column_exists from pg_attribute where attrelid='x_resource_mapping_diff'::regclass and attname='old_owner';
  IF v_column_exists = 0 THEN
   ALTER TABLE x_resource_mapping_diff ADD COLUMN old_owner varchar(767) DEFAULT NULL NULL;
  END IF;
 
- select count(*) into v_column_exists from pg_attribute where attrelid in(select oid from pg_class where relname='x_resource_mapping_diff') and attname='new_owner';
+ select count(*) into v_column_exists from pg_attribute where attrelid='x_resource_mapping_diff'::regclass and attname='new_owner';
  IF v_column_exists = 0 THEN
   ALTER TABLE x_resource_mapping_diff ADD COLUMN new_owner varchar(767) DEFAULT NULL NULL;
  END IF;

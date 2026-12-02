@@ -13,11 +13,11 @@
 -- See the License for the specific language governing permissions and
 -- limitations under the License.
 
-IF NOT EXISTS(select * from SYS.SYSCOLUMNS where tname = 'x_resource_mapping_diff' and cname = 'old_owner') THEN
+IF NOT EXISTS(select * from SYS.SYSCOLUMNS where creator = 'dbo' and tname = 'x_resource_mapping_diff' and cname = 'old_owner') THEN
                 ALTER TABLE dbo.x_resource_mapping_diff ADD old_owner varchar(767) DEFAULT NULL;
 END IF;
 GO
-IF NOT EXISTS(select * from SYS.SYSCOLUMNS where tname = 'x_resource_mapping_diff' and cname = 'new_owner') THEN
+IF NOT EXISTS(select * from SYS.SYSCOLUMNS where creator = 'dbo' and tname = 'x_resource_mapping_diff' and cname = 'new_owner') THEN
                 ALTER TABLE dbo.x_resource_mapping_diff ADD new_owner varchar(767) DEFAULT NULL;
 END IF;
 GO
