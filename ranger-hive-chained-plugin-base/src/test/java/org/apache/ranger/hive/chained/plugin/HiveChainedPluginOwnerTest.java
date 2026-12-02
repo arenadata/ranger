@@ -20,7 +20,6 @@
 package org.apache.ranger.hive.chained.plugin;
 
 import static org.apache.ranger.hive.chained.plugin.HiveChainedPluginConfigKeys.MAPPINGS_FILE_LOCATION_POSTFIX;
-import static org.apache.ranger.hive.chained.plugin.HiveChainedPluginConfigKeys.RESOURCE_OWNER_ENABLED;
 import static org.apache.ranger.hive.chained.plugin.HiveChainedPluginConfigKeys.TABLE_COLUMN_SCOPED_READ_ENABLED_POSTFIX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,7 +77,7 @@ public class HiveChainedPluginOwnerTest {
 
     @Test
     public void testTableOwnerIsAllowedByOwnerPolicy() throws Exception {
-        TestPlugin plugin = newPlugin(true, false);
+        TestPlugin plugin = newPlugin(false);
 
         RangerAccessResult result = plugin.isAccessAllowed(request(TABLE_FILE, "alice"));
 
@@ -89,40 +88,22 @@ public class HiveChainedPluginOwnerTest {
 
     @Test
     public void testOtherUserIsNotAllowedByOwnerPolicy() throws Exception {
-        TestPlugin plugin = newPlugin(true, false);
+        TestPlugin plugin = newPlugin(false);
 
         assertFalse(plugin.isAccessAllowed(request(TABLE_FILE, "bob")).getIsAllowed());
-    }
-
-    @Test
-    public void testOwnerIsIgnoredByDefault() throws Exception {
-        TestPlugin plugin = newPlugin(null, false);
-
-        assertFalse(plugin.isAccessAllowed(request(TABLE_FILE, "alice")).getIsAllowed());
-    }
-
-    /** the option is a config of the Hive service, it is switched with the next policy download */
-    @Test
-    public void testOwnerIsSwitchedOffWithTheHivePolicies() throws Exception {
-        TestPlugin plugin = newPlugin(true, false);
-        assertTrue(plugin.isAccessAllowed(request(TABLE_FILE, "alice")).getIsAllowed());
-
-        plugin.setHivePolicies(false, ownerPolicy("*"));
-
-        assertFalse(plugin.isAccessAllowed(request(TABLE_FILE, "alice")).getIsAllowed());
     }
 
     /** a mapping published before RMM started to publish owners */
     @Test
     public void testMappingWithoutOwner() throws Exception {
-        TestPlugin plugin = newPlugin(true, false);
+        TestPlugin plugin = newPlugin(false);
 
         assertFalse(plugin.isAccessAllowed(request(TABLE_WITHOUT_OWNER_FILE, "alice")).getIsAllowed());
     }
 
     @Test
     public void testDatabaseOwnerOwnsTheDatabase() throws Exception {
-        TestPlugin plugin = newPlugin(true, false);
+        TestPlugin plugin = newPlugin(false);
 
         assertTrue(plugin.isAccessAllowed(request(DATABASE_DIR, "dbowner")).getIsAllowed());
         assertFalse(plugin.isAccessAllowed(request(DATABASE_DIR, "alice")).getIsAllowed());
@@ -131,7 +112,7 @@ public class HiveChainedPluginOwnerTest {
     /** a plugin that maps a table of the request through the database mapping, as the StarRocks one does */
     @Test
     public void testDatabaseOwnerDoesNotOwnItsTables() throws Exception {
-        TestPlugin plugin = newPlugin(true, true);
+        TestPlugin plugin = newPlugin(true);
 
         RangerAccessRequestImpl request = request(DATABASE_DIR, "dbowner");
         ((RangerAccessResourceImpl) request.getResource()).setValue("table", "v1");
@@ -141,7 +122,7 @@ public class HiveChainedPluginOwnerTest {
 
     @Test
     public void testTableOwnerOwnsItsColumns() throws Exception {
-        TestPlugin plugin = newPlugin(true, true);
+        TestPlugin plugin = newPlugin(true);
 
         RangerAccessRequestImpl request = request(TABLE_FILE, "alice");
         ((RangerAccessResourceImpl) request.getResource()).setValue("column", "c1");
@@ -152,18 +133,18 @@ public class HiveChainedPluginOwnerTest {
     /** a table read allowed by an {OWNER} policy on one of its columns, with the column scoped read enabled */
     @Test
     public void testColumnOwnerPolicyAllowsTableReadOfTheOwner() throws Exception {
-        TestPlugin plugin = newPlugin(true, false, true, ownerPolicy("c1"));
+        TestPlugin plugin = newPlugin(false, true, ownerPolicy("c1"));
 
         assertTrue(plugin.isAccessAllowed(request(TABLE_FILE, "alice")).getIsAllowed());
         assertFalse(plugin.isAccessAllowed(request(TABLE_FILE, "bob")).getIsAllowed());
     }
 
-    private TestPlugin newPlugin(Boolean resourceOwnerEnabled, boolean mapsRequestLevels) throws Exception {
-        return newPlugin(resourceOwnerEnabled, mapsRequestLevels, false, ownerPolicy("*"));
+    private TestPlugin newPlugin(boolean mapsRequestLevels) throws Exception {
+        return newPlugin(mapsRequestLevels, false, ownerPolicy("*"));
     }
 
-    private TestPlugin newPlugin(Boolean resourceOwnerEnabled, boolean mapsRequestLevels, boolean columnScopedRead,
-                                 RangerPolicy policy) throws Exception {
+    private TestPlugin newPlugin(boolean mapsRequestLevels, boolean columnScopedRead, RangerPolicy policy)
+            throws Exception {
         Path mappingsFile = tempDir.resolve("mappings");
         Files.write(mappingsFile, Arrays.asList(
             "1",
@@ -187,7 +168,7 @@ public class HiveChainedPluginOwnerTest {
         when(rootPlugin.getAppId()).thenReturn("test");
 
         TestPlugin plugin = new TestPlugin(rootPlugin, mapsRequestLevels, columnScopedRead);
-        plugin.setHivePolicies(resourceOwnerEnabled, policy);
+        plugin.setHivePolicies(policy);
         return plugin;
     }
 
@@ -243,12 +224,8 @@ public class HiveChainedPluginOwnerTest {
             return columnScopedRead;
         }
 
-        public void setHivePolicies(Boolean resourceOwnerEnabled, RangerPolicy... policies) throws Exception {
+        public void setHivePolicies(RangerPolicy... policies) throws Exception {
             ServicePolicies servicePolicies = new ServicePolicies();
-            if (resourceOwnerEnabled != null) {
-                servicePolicies.setServiceConfig(
-                    Collections.singletonMap(RESOURCE_OWNER_ENABLED, resourceOwnerEnabled.toString()));
-            }
             servicePolicies.setServiceName(HIVE_SERVICE);
             servicePolicies.setPolicyVersion(1L);
             servicePolicies.setServiceDef(EmbeddedServiceDefsUtil.instance()

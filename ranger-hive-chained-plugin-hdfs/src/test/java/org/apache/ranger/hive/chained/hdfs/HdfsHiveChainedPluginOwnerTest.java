@@ -19,7 +19,6 @@
 
 package org.apache.ranger.hive.chained.hdfs;
 
-import static org.apache.ranger.hive.chained.plugin.HiveChainedPluginConfigKeys.RESOURCE_OWNER_ENABLED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -78,7 +77,6 @@ public class HdfsHiveChainedPluginOwnerTest {
     private HttpServer admin;
     private final List<ResourceMappingDiff> publishedDiffs = new CopyOnWriteArrayList<>();
     private final List<String> requestedMappings = new CopyOnWriteArrayList<>();
-    private volatile boolean resourceOwnerEnabled;
 
     @BeforeEach
     public void startAdmin() throws IOException {
@@ -96,11 +94,12 @@ public class HdfsHiveChainedPluginOwnerTest {
     }
 
     @Test
-    public void testOwnerIsIgnoredWhenTheOptionIsOff() throws Exception {
+    public void testTableOwnerIsAllowedByOwnerPolicy() throws Exception {
         publish(create(1L, "alice"));
-        HdfsHiveChainedPlugin plugin = startPlugin(false);
+        HdfsHiveChainedPlugin plugin = startPlugin();
 
-        assertFalse(plugin.isAccessAllowed(request("alice")).getIsAllowed());
+        await(() -> plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner comes with the mapping");
+        assertFalse(plugin.isAccessAllowed(request("bob")).getIsAllowed());
     }
 
     /**
@@ -114,7 +113,7 @@ public class HdfsHiveChainedPluginOwnerTest {
             "{\"path\":\"/warehouse/db1.db/t1\",\"name\":\"hive.db1.t1\",\"type\":\"TABLE\"}"),
             StandardCharsets.UTF_8);
         publish(create(1L, null));
-        HdfsHiveChainedPlugin plugin = startPlugin(true);
+        HdfsHiveChainedPlugin plugin = startPlugin();
 
         assertFalse(plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner is not known yet");
         // with a mappings file the plugin does not fetch at start, it goes on from the version of the file
@@ -126,8 +125,7 @@ public class HdfsHiveChainedPluginOwnerTest {
         await(() -> plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner comes with the full sync");
     }
 
-    private HdfsHiveChainedPlugin startPlugin(boolean resourceOwnerEnabled) throws Exception {
-        this.resourceOwnerEnabled = resourceOwnerEnabled;
+    private HdfsHiveChainedPlugin startPlugin() throws Exception {
         RangerPluginConfig config = new RangerPluginConfig("hdfs", "dev_hdfs", "hdfs", null, null, null);
         String prefix = config.getPropertyPrefix();
         config.set(prefix + ".policy.rest.url", "http://localhost:" + admin.getAddress().getPort());
@@ -212,7 +210,6 @@ public class HdfsHiveChainedPluginOwnerTest {
         policy.setPolicyItems(Collections.singletonList(item));
 
         ServicePolicies policies = new ServicePolicies();
-        policies.setServiceConfig(Collections.singletonMap(RESOURCE_OWNER_ENABLED, String.valueOf(resourceOwnerEnabled)));
         policies.setServiceName(HIVE_SERVICE);
         policies.setPolicyVersion(1L);
         policies.setServiceDef(EmbeddedServiceDefsUtil.instance()
