@@ -73,7 +73,7 @@ public class RangerTagAccessRequestTest {
 		private final String owner;
 		private int ownerReads;
 
-		CountingOwnerResource(String owner) {
+		private CountingOwnerResource(String owner) {
 			this.owner = owner;
 		}
 
