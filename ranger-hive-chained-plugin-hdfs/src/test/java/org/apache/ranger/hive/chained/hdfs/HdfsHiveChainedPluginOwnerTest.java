@@ -103,26 +103,20 @@ public class HdfsHiveChainedPluginOwnerTest {
     }
 
     /**
-     * The plugin restarts with a mappings file written before RMM published owners: it is read, and the owners come
-     * with the mappings RMM publishes again after a full sync.
+     * The plugin restarts with a mappings file written before the owners: the file is not loaded, and all the mappings
+     * come with their owners from Ranger Admin.
      */
     @Test
-    public void testMappingsFileWithoutOwners() throws Exception {
+    public void testMappingsFileWithoutOwnersIsFetchedAgain() throws Exception {
         Files.write(tempDir.resolve("mappings"), Arrays.asList(
-            "1",
+            "5",
             "{\"path\":\"/warehouse/db1.db/t1\",\"name\":\"hive.db1.t1\",\"type\":\"TABLE\"}"),
             StandardCharsets.UTF_8);
-        publish(create(1L, null));
+        publish(create(1L, "alice"));
         HdfsHiveChainedPlugin plugin = startPlugin();
 
-        assertFalse(plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner is not known yet");
-        // with a mappings file the plugin does not fetch at start, it goes on from the version of the file
-        await(() -> !requestedMappings.isEmpty(), "the plugin asks for the mapping changes");
-        assertEquals("diffId=1", requestedMappings.get(0));
-
-        publish(create(5L, "alice"));
-
-        await(() -> plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner comes with the full sync");
+        await(() -> plugin.isAccessAllowed(request("alice")).getIsAllowed(), "the owner comes with all the mappings");
+        assertEquals("null", requestedMappings.get(0), "all the mappings are fetched, not the changes after the file");
     }
 
     private HdfsHiveChainedPlugin startPlugin() throws Exception {

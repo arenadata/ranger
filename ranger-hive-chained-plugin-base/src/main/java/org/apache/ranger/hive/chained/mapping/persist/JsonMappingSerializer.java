@@ -20,9 +20,9 @@
 package org.apache.ranger.hive.chained.mapping.persist;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
 import lombok.Getter;
@@ -30,6 +30,8 @@ import org.apache.ranger.authorization.hive.authorizer.HiveObjectType;
 import org.apache.ranger.hive.chained.mapping.HiveEntity;
 
 public class JsonMappingSerializer implements MappingSerializer {
+    private static final String OWNER = "owner";
+
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Override
@@ -42,17 +44,25 @@ public class JsonMappingSerializer implements MappingSerializer {
     }
 
     @Override
-    public void deserialize(String value, Map<String, HiveEntity> accumulator) {
+    public boolean deserialize(String value, Map<String, HiveEntity> accumulator) {
         try {
-            Mapping mapping = mapper.readValue(value, Mapping.class);
+            JsonNode node = mapper.readTree(value);
+            if (!node.has(OWNER)) {
+                return false;
+            }
+
+            Mapping mapping = mapper.treeToValue(node, Mapping.class);
             accumulator.put(mapping.path, new HiveEntity(mapping.name, mapping.type, mapping.owner));
+            return true;
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Error deserializing mapping", e);
         }
     }
 
+    /**
+     * The owner is written even if unknown: a mapping without it was written before the owners.
+     */
     @Getter
-    @JsonInclude(JsonInclude.Include.NON_NULL)
     private static class Mapping {
         private final String path;
         private final String name;
@@ -67,7 +77,7 @@ public class JsonMappingSerializer implements MappingSerializer {
             String name,
             @JsonProperty(value = "type")
             HiveObjectType type,
-            @JsonProperty(value = "owner")
+            @JsonProperty(value = OWNER)
             String owner) {
             this.path = path;
             this.name = name;

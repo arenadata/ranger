@@ -150,7 +150,7 @@ public class HiveChainedPluginOwnerTest {
             "1",
             "{\"path\":\"/warehouse/db1.db\",\"name\":\"hive.db1\",\"type\":\"DATABASE\",\"owner\":\"dbowner\"}",
             "{\"path\":\"/warehouse/db1.db/t1\",\"name\":\"hive.db1.t1\",\"type\":\"TABLE\",\"owner\":\"alice\"}",
-            "{\"path\":\"/warehouse/db1.db/t2\",\"name\":\"hive.db1.t2\",\"type\":\"TABLE\"}"),
+            "{\"path\":\"/warehouse/db1.db/t2\",\"name\":\"hive.db1.t2\",\"type\":\"TABLE\",\"owner\":null}"),
             StandardCharsets.UTF_8);
 
         RangerPluginConfig config = new RangerPluginConfig("test", "test", "test", null, null, null);

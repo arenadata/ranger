@@ -34,10 +34,12 @@ import java.util.Map;
 import java.util.Optional;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.ranger.hive.chained.mapping.HiveEntity;
 import org.apache.ranger.hive.chained.trie.Trie;
 import org.apache.ranger.hive.chained.trie.TrieVisitor;
 
+@Slf4j
 @RequiredArgsConstructor
 public class FileSystemMappingsPersistentStore implements TriePersistentStore {
     @Getter
@@ -49,6 +51,10 @@ public class FileSystemMappingsPersistentStore implements TriePersistentStore {
         this.mappingSerializer = new JsonMappingSerializer();
     }
 
+    /**
+     * Returns nothing for a file written before the owners: the mappings are fetched again from Ranger Admin, and the
+     * file is written again with the owners.
+     */
     @Override
     public Optional<HiveMappings> getMappings() throws IOException {
         Path mappingsPath = Paths.get(mappingsLocation);
@@ -61,8 +67,10 @@ public class FileSystemMappingsPersistentStore implements TriePersistentStore {
 
         try (BufferedReader reader = Files.newBufferedReader(mappingsPath, StandardCharsets.UTF_8)) {
             version = Long.parseLong(reader.readLine());
-            reader.lines()
-                .forEach(line -> mappingSerializer.deserialize(line, mappings));
+            if (!reader.lines().allMatch(line -> mappingSerializer.deserialize(line, mappings))) {
+                log.info("The mappings file {} was written before the owners, the mappings are fetched again", mappingsLocation);
+                return Optional.empty();
+            }
         }
 
         return Optional.of(new HiveMappings(version, mappings));

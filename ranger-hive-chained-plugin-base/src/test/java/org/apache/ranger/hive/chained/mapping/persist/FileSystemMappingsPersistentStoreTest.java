@@ -21,6 +21,7 @@ package org.apache.ranger.hive.chained.mapping.persist;
 
 import static org.apache.ranger.hive.chained.mapping.TrieHiveResourceMappingStore.pathToTrieKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -128,20 +129,19 @@ class FileSystemMappingsPersistentStoreTest {
         assertNull(store.getMappings().get().getMappings().get("/key1").getOwner());
     }
 
-    /** a mappings file of the previous version has no owners; a file of a later version may have more fields */
+    /**
+     * A mappings file written before the owners is not loaded, so the mappings are fetched again with the owners. A
+     * file with unknown owners is loaded: they are written as null.
+     */
     @Test
-    public void testFileWithoutOwnersIsRead() throws Exception {
+    public void testFileWithoutOwnersIsNotLoaded() throws Exception {
         Files.write(Paths.get(store.getMappingsLocation()), (
             "7\n"
-                + "{\"path\":\"/warehouse/db1.db/t1\",\"name\":\"hive.db1.t1\",\"type\":\"TABLE\"}\n"
-                + "{\"path\":\"/warehouse/db1.db\",\"name\":\"hive.db1\",\"type\":\"DATABASE\",\"owner\":\"bob\"}\n")
+                + "{\"path\":\"/warehouse/db1.db\",\"name\":\"hive.db1\",\"type\":\"DATABASE\",\"owner\":\"bob\"}\n"
+                + "{\"path\":\"/warehouse/db1.db/t1\",\"name\":\"hive.db1.t1\",\"type\":\"TABLE\"}\n")
             .getBytes(StandardCharsets.UTF_8));
 
-        HiveMappings mappings = store.getMappings().get();
-
-        assertEquals(7L, mappings.getVersion());
-        assertEquals(new HiveEntity("hive.db1.t1", HiveObjectType.TABLE), mappings.getMappings().get("/warehouse/db1.db/t1"));
-        assertEquals(new HiveEntity("hive.db1", HiveObjectType.DATABASE, "bob"), mappings.getMappings().get("/warehouse/db1.db"));
+        assertFalse(store.getMappings().isPresent());
     }
 
     private String fileContent(String location) throws Exception {
