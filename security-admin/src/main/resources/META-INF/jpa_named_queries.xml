@@ -2172,6 +2172,7 @@
 			where obj.id > :diffId
 			and obj.sourceService = :sourceService
 			and obj.targetService = :targetService
+			order by obj.id
 		</query>
 	</named-query>
 
@@ -2180,6 +2181,7 @@
 			select obj from XXResourceMappingDiff obj
 			where obj.sourceService = :sourceService
 			and obj.targetService = :targetService
+			order by obj.id
 		</query>
 	</named-query>
 </entity-mappings>
