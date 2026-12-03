@@ -177,4 +177,8 @@
       <name>ranger.usersync.group.hierarchylevels</name>
       <value>2</value>
     </property>
+    <property>
+      <name>ranger.usersync.dn.validation.enabled</name>
+      <value></value>
+    </property>
   </configuration>
