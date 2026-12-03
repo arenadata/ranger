@@ -82,6 +82,12 @@
 		<value>none</value>
 	</property>
 	<property>
+		<name>ranger.usersync.dn.validation.enabled</name>
+		<value>false</value>
+		<description>Set to true to update the stored DN when an LDAP user or group moves
+			and keeps the same Ranger name. Sync source validation still applies.</description>
+	</property>
+	<property>
 		<name>ranger.usersync.logdir</name>
 		<value>./log</value>
 	</property>
