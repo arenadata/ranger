@@ -22,6 +22,7 @@ package org.apache.ranger.plugin.conditionevaluator;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.ranger.plugin.policyengine.RangerAccessRequest;
+import org.apache.ranger.plugin.util.RangerAccessRequestUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,7 +61,7 @@ public class RangerContextAttributeValueInCondition extends RangerAbstractCondit
 		boolean ret = true;
 
 		if(attributeName != null && condition != null && CollectionUtils.isNotEmpty(condition.getValues())) {
-			Object val = request.getContext().get(attributeName);
+			Object val = RangerAccessRequestUtil.resolveContextValue(request.getContext().get(attributeName));
 
 			if(val != null) {
 				ret = condition.getValues().contains(val);
