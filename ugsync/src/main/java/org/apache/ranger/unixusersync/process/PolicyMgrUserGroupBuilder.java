@@ -128,6 +128,7 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 	private String ldapUrl;
 	private boolean isUserSyncNameValidationEnabled = false;
 	private boolean isSyncSourceValidationEnabled = false;
+	private boolean isDnValidationEnabled;
 
 	private String authenticationType = null;
 	String principal;
@@ -183,6 +184,7 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 	synchronized public void init() throws Throwable {
 		isUserSyncNameValidationEnabled = config.isUserSyncNameValidationEnabled();
 		isSyncSourceValidationEnabled = config.isSyncSourceValidationEnabled();
+		isDnValidationEnabled = config.isDnValidationEnabled();
 		recordsToPullPerCall = config.getMaxRecordsPerAPICall();
 		policyMgrBaseUrl = config.getPolicyManagerBaseURL();
 		isMockRun = config.isMockRunEnabled();
@@ -703,10 +705,8 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 					noOfModifiedGroups++;
 					groupNameMap.put(groupDN, groupName);
 				} else {
-					if (MapUtils.isNotEmpty(curGroupAttrs) && !StringUtils.equalsIgnoreCase(groupDN, curGroupDN)) { // skip update
-						if (LOG.isDebugEnabled()) {
-							LOG.debug("[" + groupName + "]: SyncSource update skipped, current group DN = " + curGroupDN + " new user DN  = " + groupDN );
-						}
+					if (!isDnValidationEnabled && MapUtils.isNotEmpty(curGroupAttrs) && !StringUtils.equalsIgnoreCase(groupDN, curGroupDN)) {
+						LOG.debug("[{}]: SyncSource update skipped, current group DN = {} new group DN = {}", groupName, curGroupDN, groupDN);
 
 						if (StringUtils.equalsIgnoreCase(curGroupAttrsStr, newGroupAttrsStr)) {
 							groupNameMap.put(groupDN, groupName);
@@ -714,8 +714,9 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 						continue;
 					}
 
+					boolean allowSyncSourceOverwrite = !isSyncSourceValidationEnabled && isDnValidationEnabled;
 					if (StringUtils.isEmpty(curSyncSource) || (!StringUtils.equalsIgnoreCase(curGroupAttrsStr, newGroupAttrsStr)
-							&& StringUtils.equalsIgnoreCase(curSyncSource, newSyncSource))) { // update
+							&& (StringUtils.equalsIgnoreCase(curSyncSource, newSyncSource) || allowSyncSourceOverwrite))) {
 						if (LOG.isDebugEnabled()) {
 							if (StringUtils.isEmpty(curSyncSource)) {
 								LOG.debug("[" + groupName + "]: SyncSource updated to " + newSyncSource + ", previously empty");
@@ -726,6 +727,9 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 						curGroup = setOtherAttributes(curGroup, newSyncSource, newGroupAttrs, newGroupAttrsStr);
 						deltaGroups.put(groupName, curGroup);
 						noOfModifiedGroups++;
+						if (isDnValidationEnabled && !StringUtils.equals(curGroupDN, groupDN)) {
+							groupNameMap.remove(curGroupDN, groupName);
+						}
 						groupNameMap.put(groupDN, groupName);
 
 					} else if (LOG.isDebugEnabled()) {
@@ -795,13 +799,11 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 					curUser = setOtherAttributes(curUser, newSyncSource, newUserAttrs, newUserAttrsStr);
 					curUser.setUserSource(SOURCE_EXTERNAL);
 					deltaUsers.put(userName, curUser);
-					noOfModifiedGroups++;
+					noOfModifiedUsers++;
 					userNameMap.put(userDN, userName);
 				} else {
-					if (MapUtils.isNotEmpty(curUserAttrs) && !StringUtils.equalsIgnoreCase(userDN, curUserDN)) { // skip update
-						if (LOG.isDebugEnabled()) { // Same username with different DN already exists
-							LOG.debug("[" + userName + "]: SyncSource update skipped, current user DN = " + curUserDN + " new user DN  = " + userDN );
-						}
+					if (!isDnValidationEnabled && MapUtils.isNotEmpty(curUserAttrs) && !StringUtils.equalsIgnoreCase(userDN, curUserDN)) {
+						LOG.debug("[{}]: SyncSource update skipped, current user DN = {} new user DN = {}", userName, curUserDN, userDN);
 
 						if (StringUtils.equalsIgnoreCase(curUserAttrsStr, newUserAttrsStr)) {
 							userNameMap.put(userDN, userName);
@@ -809,8 +811,9 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 						continue;
 					}
 
+					boolean allowSyncSourceOverwrite = !isSyncSourceValidationEnabled && isDnValidationEnabled;
 					if (StringUtils.isEmpty(curSyncSource) || (!StringUtils.equalsIgnoreCase(curUserAttrsStr, newUserAttrsStr)
-							&& StringUtils.equalsIgnoreCase(curSyncSource, newSyncSource))) { // update
+							&& (StringUtils.equalsIgnoreCase(curSyncSource, newSyncSource) || allowSyncSourceOverwrite))) {
 						if (LOG.isDebugEnabled()) {
 							if (StringUtils.isEmpty(curSyncSource)) {
 								LOG.debug("[" + userName + "]: SyncSource updated to " + newSyncSource + ", previously empty");
@@ -822,6 +825,9 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 						curUser.setUserSource(SOURCE_EXTERNAL);
 						deltaUsers.put(userName, curUser);
 						noOfModifiedUsers++;
+						if (isDnValidationEnabled && !StringUtils.equals(curUserDN, userDN)) {
+							userNameMap.remove(curUserDN, userName);
+						}
 						userNameMap.put(userDN, userName);
 					} else if (LOG.isDebugEnabled()) {
 						if (!StringUtils.equalsIgnoreCase(curSyncSource, newSyncSource)) {
@@ -1739,16 +1745,28 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 			LOG.debug("PolicyMgrUserGroupBuilder.computeDeletedGroups(" + sourceGroups.keySet() + ")");
 		}
 		deletedGroups = new HashMap<>();
-		// Check if the group from cache exists in the sourceGroups. If not, mark as deleted group.
-		for (XGroupInfo groupInfo : groupCache.values()) {
+		Set<String> sourceGroupNames = new HashSet<>();
+		for (Map<String, String> attrs : sourceGroups.values()) {
+			String originalName = attrs.get(UgsyncCommonConstants.ORIGINAL_NAME);
+			if (StringUtils.isNotEmpty(originalName)) {
+				sourceGroupNames.add(groupNameTransform(originalName.trim()));
+			}
+		}
+
+		for (Map.Entry<String, XGroupInfo> entry : groupCache.entrySet()) {
+			XGroupInfo groupInfo = entry.getValue();
 			Map<String, String> groupOtherAttrs = groupInfo.getOtherAttrsMap();
 			String groupDN = groupOtherAttrs != null ? groupOtherAttrs.get(UgsyncCommonConstants.FULL_NAME) : null;
 			if (StringUtils.isNotEmpty(groupDN) && !sourceGroups.containsKey(groupDN)
 					&& StringUtils.equalsIgnoreCase(groupOtherAttrs.get(UgsyncCommonConstants.SYNC_SOURCE), currentSyncSource)
 					&& StringUtils.equalsIgnoreCase(groupOtherAttrs.get(UgsyncCommonConstants.LDAP_URL), ldapUrl)) {
-				if (ISHIDDEN.equals(groupInfo.getIsVisible())) {
-				groupInfo.setIsVisible(ISHIDDEN);
-				deletedGroups.put(groupInfo.getName(), groupInfo);
+				if (sourceGroupNames.contains(entry.getKey())) {
+					LOG.info("Group {} still exists with a different DN, skipping deletion", entry.getKey());
+					continue;
+				}
+				if (!ISHIDDEN.equals(groupInfo.getIsVisible())) {
+					groupInfo.setIsVisible(ISHIDDEN);
+					deletedGroups.put(groupInfo.getName(), groupInfo);
 				} else {
 					LOG.info("group " + groupInfo.getName() + " already marked for delete ");
 				}
@@ -1860,16 +1878,28 @@ public class PolicyMgrUserGroupBuilder extends AbstractUserGroupSource implement
 			LOG.debug("PolicyMgrUserGroupBuilder.computeDeletedUsers(" + sourceUsers.keySet() + ")");
 		}
 		deletedUsers = new HashMap<>();
-		// Check if the group from cache exists in the sourceGroups. If not, mark as deleted group.
-		for (XUserInfo userInfo : userCache.values()) {
+		Set<String> sourceUserNames = new HashSet<>();
+		for (Map<String, String> attrs : sourceUsers.values()) {
+			String originalName = attrs.get(UgsyncCommonConstants.ORIGINAL_NAME);
+			if (StringUtils.isNotEmpty(originalName)) {
+				sourceUserNames.add(userNameTransform(originalName.trim()));
+			}
+		}
+
+		for (Map.Entry<String, XUserInfo> entry : userCache.entrySet()) {
+			XUserInfo userInfo = entry.getValue();
 			Map<String, String> userOtherAttrs = userInfo.getOtherAttrsMap();
 			String userDN = userOtherAttrs != null ? userOtherAttrs.get(UgsyncCommonConstants.FULL_NAME) : null;
 			if (StringUtils.isNotEmpty(userDN) && !sourceUsers.containsKey(userDN)
 					&& StringUtils.equalsIgnoreCase(userOtherAttrs.get(UgsyncCommonConstants.SYNC_SOURCE), currentSyncSource)
 					&& StringUtils.equalsIgnoreCase(userOtherAttrs.get(UgsyncCommonConstants.LDAP_URL), ldapUrl)) {
-				if (userInfo.getIsVisible() != ISHIDDEN) {
-				userInfo.setIsVisible(ISHIDDEN);
-				deletedUsers.put(userInfo.getName(), userInfo);
+				if (sourceUserNames.contains(entry.getKey())) {
+					LOG.info("User {} still exists with a different DN, skipping deletion", entry.getKey());
+					continue;
+				}
+				if (!ISHIDDEN.equals(userInfo.getIsVisible())) {
+					userInfo.setIsVisible(ISHIDDEN);
+					deletedUsers.put(userInfo.getName(), userInfo);
 				} else {
 					LOG.info("user " + userInfo.getName() + " already marked for delete ");
 				}
