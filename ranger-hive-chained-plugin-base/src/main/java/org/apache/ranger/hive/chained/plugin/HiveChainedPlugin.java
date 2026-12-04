@@ -127,12 +127,32 @@ public abstract class HiveChainedPlugin extends BaseHiveChainedPlugin {
         }
 
         return maybeHiveEntity
-            .map(entity -> toHiveAccessRequests(toHiveResource(entity, request), request))
+            .map(entity -> toHiveAccessRequests(withOwner(toHiveResource(entity, request), entity), request))
             .orElseGet(Collections::emptyList);
     }
 
     protected RangerHiveResource toHiveResource(HiveEntity entity, RangerAccessRequest request) {
         return toHiveResource(entity);
+    }
+
+    /**
+     * The owner of the mapped Hive entity becomes the owner of the Hive resource. The owner of a table also owns its
+     * columns, as in Hive. A table found by a database mapping (StarRocks carries the table name of the request over)
+     * gets no owner: the database owner does not own the tables of the database.
+     */
+    private RangerHiveResource withOwner(RangerHiveResource hiveResource, HiveEntity entity) {
+        if (entity.getOwner() != null && isOwnedBy(hiveResource, entity)) {
+            hiveResource.setOwnerUser(entity.getOwner());
+        }
+        return hiveResource;
+    }
+
+    private static boolean isOwnedBy(RangerHiveResource hiveResource, HiveEntity entity) {
+        HiveObjectType resourceType = hiveResource.getObjectType();
+        if (entity.getType() == HiveObjectType.DATABASE) {
+            return resourceType == HiveObjectType.DATABASE;
+        }
+        return resourceType == HiveObjectType.TABLE || resourceType == HiveObjectType.COLUMN;
     }
 
     /**
