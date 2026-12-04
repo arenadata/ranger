@@ -29,17 +29,14 @@ Running the entire Apache Ranger (and its related technology stack) in Docker (S
 
 1. Check out the code from GIT repository (for Apache Ranger) [https://github.com/apache/ranger.git]
 
-2. Ensure that docker & docker-compose is installed and running on your system.
+2. Install Docker and Docker Compose. The Docker builder supplies Maven and JDK 25.
+   If you select the host Maven build with `DOCKER_MAVEN_BUILD=1`, install Maven and JDK 25 on the host.
 
-3. Ensure that JDK 1.8+ is installed on your system.
-
-4. Ensure that Apache Maven is installed on your system.
-
-5. Run the following command to build & run Apache RANGER from Docker
+3. Run the following command to build & run Apache RANGER from Docker
 
     $ ./ranger_in_docker up
 
-6. After successful completion of the above command, you should be able to view Ranger Admin Console by using URL:
+4. After successful completion of the above command, you should be able to view Ranger Admin Console by using URL:
 
     http://<hostname-of-system>:6080/
 
@@ -54,7 +51,8 @@ Regular Build Process
 
 1. Check out the code from GIT repository
 
-2. On the root folder, please execute the following Maven command:
+2. Use JDK 25 to build all modules. Maven preserves the Java 8 and 11 bytecode targets
+   configured by each module. From the repository root, run:
 
    $ mvn clean compile package install
    $ mvn eclipse:eclipse

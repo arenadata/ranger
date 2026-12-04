@@ -20,15 +20,14 @@
     <parent>
         <groupId>org.apache.ranger</groupId>
         <artifactId>ranger</artifactId>
-        <version>2.6.0.9-2.4.0-0</version>
+        <version>2.6.0.9-2.4.0-1</version>
     </parent>
     <artifactId>security-admin-web</artifactId>
     <packaging>war</packaging>
     <name>Security Admin Web Application</name>
     <description>security-admin-tool java web application</description>
     <properties>
-        <javac.source.version>1.8</javac.source.version>
-        <javac.target.version>1.8</javac.target.version>
+        <maven.compiler.release>8</maven.compiler.release>
         <skipJSTests>false</skipJSTests>
     </properties>
     <dependencyManagement>

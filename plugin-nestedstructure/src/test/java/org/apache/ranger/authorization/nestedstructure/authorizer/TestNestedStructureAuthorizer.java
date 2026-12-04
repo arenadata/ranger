@@ -77,12 +77,17 @@ public class TestNestedStructureAuthorizer {
         NestedStructureAuthorizer authorizer = new NestedStructureAuthorizer(testCase.policies, testCase.tags, testCase.roles);
 
         for (NestedStructureTestCase.TestData test : testCase.tests) {
-            AccessResult expected = test.result;
-            AccessResult result   = authorizer.authorize(test.schema, test.user, test.userGroups, test.json, NestedStructureAccessType.getAccessType(test.accessType));
+            ExpectedResult expected = test.result;
+            AccessResult   result   = authorizer.authorize(test.schema, test.user, test.userGroups, test.json, NestedStructureAccessType.getAccessType(test.accessType));
 
-            assertEquals(test.name + ": hasAccess doesn't match: expected=" + expected.hasAccess() + ", actual=" + result.hasAccess(), expected.hasAccess(), result.hasAccess());
-            assertEquals(test.name + ": json doesn't match: expected=" + expected.getJson() + ", actual=" + result.getJson(), expected.getJson(), result.getJson());
+            assertEquals(test.name + ": hasAccess doesn't match: expected=" + expected.hasAccess + ", actual=" + result.hasAccess(), expected.hasAccess, result.hasAccess());
+            assertEquals(test.name + ": json doesn't match: expected=" + expected.json + ", actual=" + result.getJson(), expected.json, result.getJson());
         }
+    }
+
+    static class ExpectedResult {
+        boolean hasAccess;
+        String  json;
     }
 
     static class NestedStructureTestCase {
@@ -99,7 +104,7 @@ public class TestNestedStructureAuthorizer {
             public String       user;
             public Set<String>  userGroups;
             public String       accessType;
-            public AccessResult result;
+            public ExpectedResult result;
         }
     }
 }

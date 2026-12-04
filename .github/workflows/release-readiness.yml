@@ -61,7 +61,7 @@ jobs:
       # line) points other ids at one registry, for an id that names two hosts across the modules.
       build_tool: maven
       build_command: mvn
-      java_version: '11'
+      java_version: '25'
       java_distribution: temurin
       maven_server_ids: arenadata
       build_args: |
