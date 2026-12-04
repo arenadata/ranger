@@ -27,8 +27,7 @@
     <name>Security Admin Web Application</name>
     <description>security-admin-tool java web application</description>
     <properties>
-        <javac.source.version>1.8</javac.source.version>
-        <javac.target.version>1.8</javac.target.version>
+        <maven.compiler.release>8</maven.compiler.release>
         <skipJSTests>false</skipJSTests>
     </properties>
     <dependencyManagement>

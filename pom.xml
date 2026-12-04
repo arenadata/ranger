@@ -36,7 +36,7 @@
         <aopalliance.version>1.0</aopalliance.version>
         <apacheds.version>2.0.0-M22</apacheds.version>
         <asm.all.version>3.2</asm.all.version>
-        <aspectj.version>1.8.2</aspectj.version>
+        <aspectj.version>1.9.25.1</aspectj.version>
         <assembly.plugin.version>3.1.0</assembly.plugin.version>
         <atlas.commons.logging.version>1.1.3</atlas.commons.logging.version>
         <atlas.jackson.databind.version>2.11.3</atlas.jackson.databind.version>
@@ -97,6 +97,7 @@
         <!-- GCP HSM -->
         <google.cloud.kms>2.3.0</google.cloud.kms>
         <googlecode.log4jdbc.version>1.2</googlecode.log4jdbc.version>
+        <graalvm.test.version>25.0.3</graalvm.test.version>
         <graalvm.version>22.3.5</graalvm.version>
         <gson.version>2.9.0</gson.version>
         <guava.version>32.0.0-jre</guava.version>
@@ -122,9 +123,7 @@
 
         <!-- JaCoCo Properties -->
         <jacoco.version>0.8.14</jacoco.version>
-        <java.version.required>11</java.version.required>
-        <javac.source.version>11</javac.source.version>
-        <javac.target.version>11</javac.target.version>
+        <java.version.required>25</java.version.required>
         <javax-inject.version>1</javax-inject.version>
         <javax.annotation-api>1.3.2</javax.annotation-api>
         <javax.el.version>3.0.1-b12</javax.el.version>
@@ -161,11 +160,13 @@
         <local.lib.dir>${project.basedir}/../lib/local</local.lib.dir>
         <log4j2.version>2.23.1</log4j2.version>
         <logback.version>1.3.14</logback.version>
+        <lombok.version>1.18.42</lombok.version>
         <lucene.version>8.11.3</lucene.version>
         <maven-plugin-sortpom.version>3.0.1</maven-plugin-sortpom.version>
+        <maven.compiler.release>11</maven.compiler.release>
         <maven.exec.plugin.version>1.6.0</maven.exec.plugin.version>
         <maven.pmd.plugin.version>3.14.0</maven.pmd.plugin.version>
-        <maven.surefire.plugin.version>3.0.0-M6</maven.surefire.plugin.version>
+        <maven.surefire.plugin.version>3.5.4</maven.surefire.plugin.version>
         <maven.version.required>3.6.3</maven.version.required>
         <metrics.core.version>3.0.2</metrics.core.version>
         <mockito.bytebuddy.version>1.17.6</mockito.bytebuddy.version>
@@ -207,7 +208,7 @@
         <sonar.java.coveragePlugin>jacoco</sonar.java.coveragePlugin>
         <sonar.language>java</sonar.language>
         <spotbugs.failOnViolation>false</spotbugs.failOnViolation>
-        <spotbugs.plugin.version>4.7.3.5</spotbugs.plugin.version>
+        <spotbugs.plugin.version>4.9.8.3</spotbugs.plugin.version>
         <spring-ldap-core.version>2.4.4</spring-ldap-core.version>
         <springframework.security.version>5.7.14</springframework.security.version>
         <springframework.test.version>5.3.39</springframework.test.version>
@@ -215,6 +216,7 @@
         <sqoop.version>1.99.7</sqoop.version>
         <storm.version>1.2.4</storm.version>
         <sun-jersey-bundle.version>1.19</sun-jersey-bundle.version>
+        <surefire.module.args />
         <testng.version>7.5.1</testng.version>
         <tomcat.embed.version>9.0.123</tomcat.embed.version>
 
@@ -426,11 +428,9 @@
                 </plugin>
                 <plugin>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.3</version>
+                    <version>3.14.1</version>
                     <configuration>
                         <useIncrementalCompilation>false</useIncrementalCompilation>
-                        <source>${javac.source.version}</source>
-                        <target>${javac.target.version}</target>
                         <encoding>UTF-8</encoding>
                         <maxmem>1024m</maxmem>
                         <fork>true</fork>
@@ -446,7 +446,7 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>${maven.surefire.plugin.version}</version>
                     <configuration>
-                        <argLine>${argLine} -Djava.library.path="${hadoop.library.path}${path.separator}${java.library.path}"</argLine>
+                        <argLine>${argLine} -Djava.library.path="${hadoop.library.path}${path.separator}${java.library.path}" ${surefire.module.args}</argLine>
                         <skipTests>${skipTests}</skipTests>
                         <encoding>UTF-8</encoding>
                         <systemProperties>
@@ -621,6 +621,8 @@
                         <exclude>.git/**</exclude>
                         <exclude>.gitattributes/**</exclude>
                         <exclude>.github/pull_request_template.md</exclude>
+                        <!-- JVM options files cannot contain a license header. -->
+                        <exclude>.mvn/jvm.config</exclude>
                         <exclude>.readiness/**</exclude>
                         <exclude>.pc/**</exclude>
                         <exclude>debian/**</exclude>

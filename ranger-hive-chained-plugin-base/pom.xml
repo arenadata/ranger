@@ -28,7 +28,7 @@
     <name>Hive Chained Security Plugin Base</name>
 
     <properties>
-        <lombok.version>1.18.32</lombok.version>
+        <maven.compiler.proc>full</maven.compiler.proc>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 

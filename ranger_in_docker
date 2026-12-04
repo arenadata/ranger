@@ -25,8 +25,7 @@
 #
 # Pre Request:
 #
-# Java version  1.8.*
-# Maven version 3.0+
+# JDK 25 and Maven (only for DOCKER_MAVEN_BUILD=1)
 # Docker Installation (docker, docker-compose, ...)
 #
 # By default, the directory where the script exists - is assumed to be RANGER_HOME.

@@ -52,14 +52,11 @@ jobs:
       with:
         persist-credentials: false
 
-    - name: Setup build JDKs
+    - name: Setup build JDK
       uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
       with:
         distribution: temurin
-        java-version: |
-          11
-          21
-          25
+        java-version: '25'
         server-id: arenadata
         server-username: GITHUB_ACTOR
         server-password: GITHUB_TOKEN

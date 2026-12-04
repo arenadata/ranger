@@ -27,8 +27,9 @@
     <name>Key Management Service</name>
     <description>Key Management Service</description>
     <properties>
-        <javac.source.version>1.8</javac.source.version>
-        <javac.target.version>1.8</javac.target.version>
+        <maven.compiler.release>8</maven.compiler.release>
+        <!-- KMS tests exercise the existing XML Base64 codec and SunJCE's JCEKS key import. -->
+        <surefire.module.args>--add-exports=java.xml.crypto/com.sun.org.apache.xml.internal.security.utils=ALL-UNNAMED --add-opens=java.base/com.sun.crypto.provider=ALL-UNNAMED</surefire.module.args>
     </properties>
     <dependencies>
 

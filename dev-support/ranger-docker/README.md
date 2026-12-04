@@ -48,6 +48,8 @@ Use Dockerfiles in this directory to create docker images and run them to build 
 
 #### In containers using docker-compose
 
+The builder uses Maven and JDK 25 from the Maven image. The service images use the JVM configured for each service.
+
 Execute following command to build Apache Ranger:
 ~~~
 docker-compose -f docker-compose.ranger-base.yml -f docker-compose.ranger-build.yml up
@@ -100,7 +102,7 @@ docker-compose -f docker-compose.ranger.yml -f docker-compose.ranger-${RANGER_DB
 ./scripts/ozone-plugin-docker-setup.sh
 docker-compose -f docker-compose.ranger.yml -f docker-compose.ranger-${RANGER_DB_TYPE}.yml -f docker-compose.ranger-ozone.yml up -d
 ~~~
-#### Bring up trino container (requires docker build with jdk 11):
+#### Bring up trino container:
 ~~~
 docker-compose -f docker-compose.ranger.yml -f docker-compose.ranger-${RANGER_DB_TYPE}.yml -f docker-compose.ranger-trino.yml up -d
 ~~~

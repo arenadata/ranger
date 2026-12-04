@@ -36,6 +36,12 @@
          is five lines in Roaring64NavigableMap, so pin the mainline artifact. -->
     <dependencyManagement>
         <dependencies>
+            <!-- Kylin's provided 1.8.9 archive contains invalid ZIP64 metadata. -->
+            <dependency>
+                <groupId>org.aspectj</groupId>
+                <artifactId>aspectjweaver</artifactId>
+                <version>${aspectj.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.roaringbitmap</groupId>
                 <artifactId>RoaringBitmap</artifactId>

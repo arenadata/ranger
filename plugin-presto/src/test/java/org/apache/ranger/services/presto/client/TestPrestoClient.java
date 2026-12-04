@@ -30,7 +30,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import javax.security.auth.Subject;
 
 import java.lang.reflect.Field;
-import java.security.PrivilegedAction;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
@@ -71,8 +70,7 @@ public class TestPrestoClient {
 
     @Test
     public void test01_getCatalogList_normalOperation() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             DatabaseMetaData metadata = mock(DatabaseMetaData.class);
             ResultSet rs = mock(ResultSet.class);
@@ -81,11 +79,6 @@ public class TestPrestoClient {
             when(metadata.getCatalogs()).thenReturn(rs);
             when(rs.next()).thenReturn(true, true, false);
             when(rs.getString("TABLE_CAT")).thenReturn("catalog1", "catalog2");
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
             List<String> out = client.getCatalogList("*", null);
@@ -95,8 +88,7 @@ public class TestPrestoClient {
 
     @Test
     public void test02_getCatalogList_withExcludeList() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             DatabaseMetaData metadata = mock(DatabaseMetaData.class);
             ResultSet rs = mock(ResultSet.class);
@@ -105,11 +97,6 @@ public class TestPrestoClient {
             when(metadata.getCatalogs()).thenReturn(rs);
             when(rs.next()).thenReturn(true, true, false);
             when(rs.getString("TABLE_CAT")).thenReturn("catalog1", "catalog2");
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
             List<String> out = client.getCatalogList("*", Collections.singletonList("catalog1"));
@@ -119,18 +106,12 @@ public class TestPrestoClient {
 
     @Test
     public void test03_getCatalogList_timeoutThrowsHadoopException() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             DatabaseMetaData metadata = mock(DatabaseMetaData.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
             when(mockCon.getMetaData()).thenReturn(metadata);
             when(metadata.getCatalogs()).thenThrow(SQLTimeoutException.class);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
             assertThrows(HadoopException.class, () -> client.getCatalogList("*", null));
@@ -139,15 +120,9 @@ public class TestPrestoClient {
 
     @Test
     public void test04_validateSqlIdentifier_rejectsSqlInjection() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
 
@@ -170,15 +145,9 @@ public class TestPrestoClient {
 
     @Test
     public void test05_validateSqlIdentifier_rejectsSpecialCharacters() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
 
@@ -200,15 +169,9 @@ public class TestPrestoClient {
 
     @Test
     public void test06_schemaValidation_rejectsSqlInjection() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
             Field fCon = PrestoClient.class.getDeclaredField("con");
@@ -223,15 +186,9 @@ public class TestPrestoClient {
 
     @Test
     public void test07_tableValidation_rejectsSqlInjection() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
 
@@ -243,15 +200,9 @@ public class TestPrestoClient {
 
     @Test
     public void test08_columnValidation_rejectsSqlInjection() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             dmStatic.when(() -> DriverManager.getConnection(anyString(), any())).thenReturn(mockCon);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
 
@@ -263,8 +214,7 @@ public class TestPrestoClient {
 
     @Test
     public void test09_catalogName_validateInList() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             DatabaseMetaData metadata = mock(DatabaseMetaData.class);
             ResultSet rs = mock(ResultSet.class);
@@ -272,11 +222,6 @@ public class TestPrestoClient {
             when(mockCon.getMetaData()).thenReturn(metadata);
             when(metadata.getSchemas(anyString(), anyString())).thenReturn(rs);
             when(rs.next()).thenReturn(false);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
             Field fCon = PrestoClient.class.getDeclaredField("con");
@@ -291,8 +236,7 @@ public class TestPrestoClient {
 
     @Test
     public void test10_schemaName_validateInList() throws Exception {
-        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class);
-                MockedStatic<Subject> subjectStatic = Mockito.mockStatic(Subject.class)) {
+        try (MockedStatic<DriverManager> dmStatic = Mockito.mockStatic(DriverManager.class)) {
             Connection mockCon = mock(Connection.class);
             DatabaseMetaData metadata = mock(DatabaseMetaData.class);
             ResultSet rs = mock(ResultSet.class);
@@ -300,11 +244,6 @@ public class TestPrestoClient {
             when(mockCon.getMetaData()).thenReturn(metadata);
             when(metadata.getTables(anyString(), anyString(), anyString(), any())).thenReturn(rs);
             when(rs.next()).thenReturn(false);
-            subjectStatic.when(() -> Subject.doAs(any(), any(PrivilegedAction.class)))
-                    .thenAnswer(inv -> {
-                        PrivilegedAction<?> action = inv.getArgument(1);
-                        return action.run();
-                    });
 
             PrestoClient client = createMockedClient();
 

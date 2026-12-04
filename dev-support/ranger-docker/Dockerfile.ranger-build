@@ -14,26 +14,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+ARG RANGER_BUILD_JAVA_VERSION=25
+FROM maven:3.9.16-eclipse-temurin-${RANGER_BUILD_JAVA_VERSION} AS build-tools
+
+# Used by the standalone build_ranger_using_docker.sh entry point.
+FROM build-tools AS standalone-builder
+ARG RANGER_BUILD_JAVA_VERSION
+LABEL org.apache.ranger.build-jdk="${RANGER_BUILD_JAVA_VERSION}"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential bzip2 fontconfig gosu python3 && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd -g root -ms /bin/bash builder && \
+    ln -s /.m2 /home/builder/.m2
+ENV MAVEN_OPTS=-Xmx2048m
+
+# Compose builds use the selected Ranger base (Ubuntu or UBI).
 FROM ranger-base:latest
 
-ARG RANGER_BUILD_JAVA_VERSION
-ARG TARGETARCH
-
-ENV JAVA_HOME=/usr/lib/jvm/java-1.${RANGER_BUILD_JAVA_VERSION}.0-openjdk-${TARGETARCH}
-
-# Install necessary packages to build Ranger
-RUN if [ "${OS_NAME}" = "UBUNTU" ]; then\
-    apt-get update && apt-get -y install git maven build-essential;\
-    update-java-alternatives --set "$JAVA_HOME";\
-    fi
-
-RUN if [ "${OS_NAME}" = "RHEL" ]; then\
-    microdnf install -y git maven gcc;\
-    fi
-
-# Set environment variables
+COPY --from=build-tools /opt/java/openjdk /opt/java/openjdk
+COPY --from=build-tools /usr/share/maven /usr/share/maven
+ENV JAVA_HOME=/opt/java/openjdk
 ENV MAVEN_HOME=/usr/share/maven
-ENV PATH=/usr/java/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/apache-maven/bin
+ENV PATH="${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
+
+RUN if [ "${OS_NAME}" = "UBUNTU" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends git build-essential; \
+    else \
+        microdnf install -y git gcc; \
+    fi
 
 # setup ranger group, and users
 RUN mkdir -p /home/ranger/git && \

@@ -35,14 +35,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Setup build JDKs
+      - name: Setup build JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: |
-            11
-            21
-            25
+          java-version: '25'
           server-id: arenadata
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN
