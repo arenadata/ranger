@@ -38,7 +38,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.lang.reflect.Method;
-import java.security.Permission;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -377,42 +380,26 @@ public class TestKnoxClient {
     }
 
     @Test
-    public void test19_main_invalidArgs_exitsWithStatus1() {
-        SecurityManager originalSm = System.getSecurityManager();
-        class NoExitSecurityManager extends SecurityManager {
-            private Integer status;
+    public void test19_main_invalidArgs_exitsWithStatus1() throws Exception {
+        Path output = Files.createTempFile("ranger-knox-client-usage", ".log");
+        Process process = null;
 
-            @Override
-            public void checkPermission(Permission perm) {
-                // allow
-            }
-
-            @Override
-            public void checkPermission(Permission perm, Object context) {
-                // allow
-            }
-
-            @Override
-            public void checkExit(int status) {
-                this.status = status;
-                throw new SecurityException("exit");
-            }
-        }
-
-        NoExitSecurityManager sm = new NoExitSecurityManager();
-        PrintStream origErr = System.err;
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(baos));
-        System.setSecurityManager(sm);
         try {
-            Assertions.assertThrows(SecurityException.class, () -> KnoxClient.main(new String[] {"only", "two"}));
-            Assertions.assertEquals(Integer.valueOf(1), sm.status);
-            String err = baos.toString();
-            Assertions.assertTrue(err.contains("USAGE: java "));
-            Assertions.assertTrue(err.contains("KnoxClient"));
+            String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
+            String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+            process = new ProcessBuilder(java, "-cp", classpath, KnoxClient.class.getName(), "only", "two")
+                    .redirectErrorStream(true)
+                    .redirectOutput(output.toFile())
+                    .start();
+            Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Knox client did not exit");
+            Assertions.assertEquals(1, process.exitValue());
+            String message = new String(Files.readAllBytes(output), StandardCharsets.UTF_8);
+            Assertions.assertTrue(message.contains("USAGE: java " + KnoxClient.class.getName()), message);
         } finally {
-            System.setErr(origErr);
-            System.setSecurityManager(originalSm);
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+            Files.deleteIfExists(output);
         }
     }
 

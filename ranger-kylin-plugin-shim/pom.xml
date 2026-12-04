@@ -20,7 +20,7 @@
     <parent>
         <groupId>org.apache.ranger</groupId>
         <artifactId>ranger</artifactId>
-        <version>2.6.0.9-2.4.0-0</version>
+        <version>2.6.0.9-2.4.0-1</version>
         <relativePath>..</relativePath>
     </parent>
     <artifactId>ranger-kylin-plugin-shim</artifactId>
@@ -36,6 +36,12 @@
          is five lines in Roaring64NavigableMap, so pin the mainline artifact. -->
     <dependencyManagement>
         <dependencies>
+            <!-- Kylin's provided 1.8.9 archive contains invalid ZIP64 metadata. -->
+            <dependency>
+                <groupId>org.aspectj</groupId>
+                <artifactId>aspectjweaver</artifactId>
+                <version>${aspectj.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.roaringbitmap</groupId>
                 <artifactId>RoaringBitmap</artifactId>

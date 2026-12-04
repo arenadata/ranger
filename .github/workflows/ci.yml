@@ -27,19 +27,23 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  packages: read
+
 env:
   MAVEN_ARGS: -B -V -e -ntp -Denunciate.skip=true -Dmaven.javadoc.skip=true -Dcheckstyle.skip=true
 
 jobs:
   build:
-    name: Build & Test (JDK 11)
+    name: Build & Test (JDK 25)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-java@v4
       with:
-        java-version: 11
+        java-version: '25'
         distribution: temurin
         cache: maven
         server-id: arenadata
@@ -49,7 +53,7 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: >-
-        mvn ${{ env.MAVEN_ARGS }} verify
+        bash .github/scripts/build-ranger.sh install $MAVEN_ARGS
         -Dsurefire.rerunFailingTestsCount=2
         -fae
     - name: Upload surefire reports
