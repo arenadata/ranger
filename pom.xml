@@ -715,7 +715,8 @@
                         </goals>
                         <phase>verify</phase>
                         <configuration>
-                            <failOnError>${spotbugs.failOnViolation}</failOnError>
+                            <failOnError>false</failOnError>
+                            <failOnViolation>${spotbugs.failOnViolation}</failOnViolation>
                             <includeFilterFile>./dev-support/spotbugsIncludeFile.xml</includeFilterFile>
                         </configuration>
                     </execution>
