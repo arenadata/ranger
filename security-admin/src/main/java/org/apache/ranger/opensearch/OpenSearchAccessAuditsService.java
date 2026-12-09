@@ -28,7 +28,6 @@ import org.apache.ranger.db.XXServiceDefDao;
 import org.apache.ranger.entity.XXService;
 import org.apache.ranger.entity.XXServiceDef;
 import org.apache.ranger.opensearch.OpenSearchUtil.OpenSearchSearchResult;
-import org.apache.ranger.plugin.util.JsonUtilsV2;
 import org.apache.ranger.view.VXAccessAudit;
 import org.apache.ranger.view.VXAccessAuditList;
 import org.apache.ranger.view.VXLong;
@@ -42,6 +41,8 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -67,6 +68,8 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
         }
 
         Map<String, Object> paramList = searchCriteria.getParamList();
+
+        applyEventIdParam(paramList);
 
         updateUserExclusion(paramList);
 
@@ -95,13 +98,7 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
                 if ("grant".equalsIgnoreCase(accessType) || "revoke".equalsIgnoreCase(accessType)) {
                     String requestData = vXAccessAudit.getRequestData();
 
-                    if (requestData != null) {
-                        try {
-                            vXAccessAudit.setRequestData(java.net.URLDecoder.decode(requestData, "UTF-8"));
-                        } catch (UnsupportedEncodingException e) {
-                            LOG.warn("Error while encoding request data: {}", requestData, e);
-                        }
-                    }
+                    vXAccessAudit.setRequestData(tryUrlDecode(requestData));
                 }
             }
 
@@ -124,12 +121,135 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
     }
 
     public VXLong getXAccessAuditSearchCount(SearchCriteria searchCriteria) {
-        long   count  = 100;
+        RestClient client = openSearchMgr.getClient();
+
+        if (client == null) {
+            LOG.warn("OpenSearch client is null, so not running the count query.");
+
+            throw restErrorUtil.createRESTException("Error connecting to OpenSearch", MessageEnums.ERROR_SYSTEM);
+        }
+
+        SearchCriteria countCriteria = new SearchCriteria();
+
+        countCriteria.setStartIndex(0);
+        countCriteria.setMaxRows(0);
+
+        if (searchCriteria.getParamList() != null) {
+            for (Map.Entry<String, Object> param : searchCriteria.getParamList().entrySet()) {
+                countCriteria.addParam(param.getKey(), param.getValue());
+            }
+        }
+
+        OpenSearchSearchResult result;
+
+        try {
+            result = openSearchUtil.searchResources(countCriteria, searchFields, sortFields, client, openSearchMgr.getIndex());
+        } catch (IOException e) {
+            LOG.warn("OpenSearch count query failed: {}", e.getMessage());
+
+            throw restErrorUtil.createRESTException("Error querying OpenSearch", MessageEnums.ERROR_SYSTEM);
+        }
+
         VXLong vXLong = new VXLong();
 
-        vXLong.setValue(count);
+        vXLong.setValue(result.getTotalHits());
 
         return vXLong;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper TAG_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * Renders audit tags as a JSON array of objects with a "type" field, which is
+     * the shape the UI expects from JSON.parse. Handles the historical form where
+     * each tag is stored as a JSON string, already-deserialized maps, and plain
+     * strings (wrapped as {"type": <string>}).
+     */
+    static String normalizeTags(Object tags) {
+        if (tags == null) {
+            return null;
+        }
+
+        try {
+            if (tags instanceof Collection) {
+                List<Object> normalized = new ArrayList<>();
+
+                for (Object tag : (Collection<?>) tags) {
+                    if (tag == null) {
+                        continue;
+                    }
+
+                    try {
+                        normalized.add(TAG_MAPPER.readTree(tag.toString()));
+                    } catch (Exception parseError) {
+                        normalized.add(TAG_MAPPER.createObjectNode().put("type", tag.toString()));
+                    }
+                }
+
+                return TAG_MAPPER.writeValueAsString(normalized);
+            }
+
+            String value = tags.toString();
+
+            try {
+                TAG_MAPPER.readTree(value);
+
+                return value;
+            } catch (Exception parseError) {
+                return TAG_MAPPER.writeValueAsString(TAG_MAPPER.createObjectNode().put("type", value));
+            }
+        } catch (Exception e) {
+            LOG.warn("Failed to normalize audit tags: {}", e.getMessage());
+
+            return tags.toString();
+        }
+    }
+
+    /**
+     * Maps the eventId search parameter onto the id field, mirroring the solr
+     * audit service: without the remap the UI deep-link by Audit ID silently
+     * drops the filter, because the search field list has no eventId entry.
+     */
+    static void applyEventIdParam(Map<String, Object> paramList) {
+        Object eventId = paramList.get("eventId");
+
+        if (eventId != null) {
+            paramList.put("id", eventId.toString());
+        }
+    }
+
+    /**
+     * Parses the ISO-8601 UTC instant written by the audit writers preserving the
+     * exact instant (unlike LocalDateTime-based parsing, which re-interprets the
+     * wall-clock time in the JVM timezone). Returns null on null or unparseable input.
+     */
+    static Date parseUtc(Object value) {
+        if (value == null) {
+            return null;
+        }
+
+        try {
+            return Date.from(java.time.Instant.parse(value.toString()));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * URL-decodes hive grant/revoke request data, returning the raw value when the
+     * input is not validly encoded (e.g. a literal '%' inside grant statements).
+     */
+    static String tryUrlDecode(String value) {
+        if (value == null) {
+            return null;
+        }
+
+        try {
+            return java.net.URLDecoder.decode(value, "UTF-8");
+        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+            return value;
+        }
     }
 
     private VXAccessAudit populateViewBean(Map<String, Object> source) {
@@ -139,6 +259,7 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
         value = source.get("id");
         if (value != null) {
             accessAudit.setId((long) value.hashCode());
+            accessAudit.setEventId(value.toString());
         }
 
         value = source.get("cluster");
@@ -257,7 +378,7 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
 
         value = source.get("evtTime");
         if (value != null) {
-            accessAudit.setEventTime(MiscUtil.toLocalDate(value));
+            accessAudit.setEventTime(parseUtc(value));
         }
 
         value = source.get("seq_num");
@@ -277,34 +398,7 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
 
         value = source.get("tags");
         if (value != null) {
-            accessAudit.setTags(value.toString());
-        }
-
-        value = source.get("datasets");
-        if (value != null) {
-            try {
-                accessAudit.setDatasets(JsonUtilsV2.nonSerializableObjToJson(value));
-            } catch (Exception e) {
-                LOG.warn("Failed to convert datasets to json", e);
-            }
-        }
-
-        value = source.get("projects");
-        if (value != null) {
-            try {
-                accessAudit.setProjects(JsonUtilsV2.nonSerializableObjToJson(value));
-            } catch (Exception e) {
-                LOG.warn("Failed to convert projects to json", e);
-            }
-        }
-
-        value = source.get("datasetIds");
-        if (value != null) {
-            try {
-                accessAudit.setDatasetIds(JsonUtilsV2.nonSerializableObjToJson(value));
-            } catch (Exception e) {
-                LOG.warn("Failed to convert datasetIds to json", e);
-            }
+            accessAudit.setTags(normalizeTags(value));
         }
 
         return accessAudit;

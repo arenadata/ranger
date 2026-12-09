@@ -38,8 +38,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.text.DateFormat;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -48,7 +46,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TimeZone;
 import java.util.stream.Collectors;
 
 @Component
@@ -57,25 +54,6 @@ public class OpenSearchUtil {
 
     private static final ObjectMapper MAPPER               = new ObjectMapper();
     private static final String       LUCENE_SPECIAL_CHARS = "+-=&|><!(){}[]^\"~*?:\\/";
-    private static final String       DATE_FORMAT_STR      = "yyyy-MM-dd'T'HH:mm:ss'Z'";
-
-    private static final ThreadLocal<DateFormat> DATE_FORMAT = ThreadLocal.withInitial(() -> {
-        SimpleDateFormat dateFormat = new SimpleDateFormat(DATE_FORMAT_STR);
-        String           timeZone   = PropertiesUtil.getProperty("xa.elasticSearch.timezone");
-
-        if (timeZone != null) {
-            LOG.info("Setting timezone to {}", timeZone);
-
-            try {
-                dateFormat.setTimeZone(TimeZone.getTimeZone(timeZone));
-            } catch (Throwable t) {
-                LOG.error("Error setting timezone. TimeZone = {}", timeZone);
-            }
-        }
-
-        return dateFormat;
-    });
-
     @Autowired
     StringUtil stringUtil;
 
@@ -94,7 +72,7 @@ public class OpenSearchUtil {
         Response                  response  = client.performRequest(request);
         String                    json      = EntityUtils.toString(response.getEntity());
         JsonNode                  root      = MAPPER.readTree(json);
-        long                      totalHits = root.at("/hits/total/value").asLong(0);
+        long                      totalHits = extractTotalHits(root);
         JsonNode                  hitsArray = root.at("/hits/hits");
         List<Map<String, Object>> sources   = new ArrayList<>();
 
@@ -152,6 +130,24 @@ public class OpenSearchUtil {
         return results;
     }
 
+    /**
+     * Reads hits.total in both shapes: the object form {value, relation} of
+     * OpenSearch/Elasticsearch 7+ and the plain number form of older engines.
+     */
+    static long extractTotalHits(JsonNode root) {
+        JsonNode total = root.at("/hits/total");
+
+        if (total.isObject()) {
+            return total.path("value").asLong(0);
+        }
+
+        if (total.isNumber()) {
+            return total.asLong(0);
+        }
+
+        return 0;
+    }
+
     String buildSearchBody(SearchCriteria searchCriteria, List<SearchField> searchFields, List<SortField> sortFields) {
         List<Map<String, Object>> mustClauses  = new ArrayList<>();
         Date                     fromDate      = null;
@@ -200,15 +196,40 @@ public class OpenSearchUtil {
         Map<String, Object> query = new LinkedHashMap<>();
         Map<String, Object> bool  = new HashMap<>();
 
-        bool.put("must", mustClauses.isEmpty() ? java.util.Collections.singletonList(mkMatchAll()) : mustClauses);
-        query.put("query", java.util.Collections.singletonMap("bool", bool));
+        Map<String, Object> matchAll = new HashMap<>();
+
+        matchAll.put("match_all", new HashMap<String, Object>());
+
+        bool.put("must", mustClauses.isEmpty() ? Collections.singletonList(matchAll) : mustClauses);
+
+        Map<String, Object> queryClause = new HashMap<>();
+
+        queryClause.put("bool", bool);
+
+        query.put("query", queryClause);
         query.put("from", searchCriteria.getStartIndex());
         query.put("size", searchCriteria.getMaxRows());
 
         String[] sortResolved = resolveSortField(searchCriteria, sortFields);
 
         if (sortResolved != null) {
-            query.put("sort", java.util.Collections.singletonList(java.util.Collections.singletonMap(sortResolved[0], java.util.Collections.singletonMap("order", sortResolved[1]))));
+            List<Object>               sort       = new ArrayList<>();
+            Map<String, Object>        primary    = new HashMap<>();
+            Map<String, Object>        primaryDef = new HashMap<>();
+            Map<String, Object>        tieBreaker = new HashMap<>();
+            Map<String, Object>        tieDef     = new HashMap<>();
+
+            primaryDef.put("order", sortResolved[1]);
+            primary.put(sortResolved[0], primaryDef);
+            sort.add(primary);
+
+            // stable tie-breaker: audits can share evtTime, without a secondary
+            // key the page contents is undefined between equal timestamps
+            tieDef.put("order", "asc");
+            tieBreaker.put("id", tieDef);
+            sort.add(tieBreaker);
+
+            query.put("sort", sort);
         }
 
         try {
@@ -223,7 +244,15 @@ public class OpenSearchUtil {
             Map<String, Object> inner = buildClause(fieldName.substring(1), dataType, searchType, paramValue);
 
             if (inner != null) {
-                return java.util.Collections.singletonMap("bool", java.util.Collections.singletonMap("must_not", java.util.Collections.singletonList(inner)));
+                Map<String, Object> mustNot = new HashMap<>();
+
+                mustNot.put("must_not", Collections.singletonList(inner));
+
+                Map<String, Object> negated = new HashMap<>();
+
+                negated.put("bool", mustNot);
+
+                return negated;
             }
         } else if (paramValue instanceof Collection) {
             Collection<?> valueList = (Collection<?>) paramValue;
@@ -231,53 +260,97 @@ public class OpenSearchUtil {
             if (!valueList.isEmpty()) {
                 String queryString = valueList.stream().map(v -> "(" + escapeLucene(v.toString().trim().toLowerCase()) + ")").collect(Collectors.joining(" OR "));
 
-                return java.util.Collections.singletonMap("query_string", queryAndField(queryString, fieldName));
+                Map<String, Object> queryStringClause = new HashMap<>();
+
+                queryStringClause.put("query", queryString);
+                queryStringClause.put("default_field", fieldName);
+
+                Map<String, Object> clauseMap = new HashMap<>();
+
+                clauseMap.put("query_string", queryStringClause);
+
+                return clauseMap;
             }
         } else if (searchType == SearchField.SEARCH_TYPE.PARTIAL) {
             String value = paramValue.toString().trim();
 
             if (!value.isEmpty()) {
-                return java.util.Collections.singletonMap("query_string", queryAndField("*" + escapeLucene(value.toLowerCase()) + "*", fieldName));
+                // wildcard with case_insensitive mirrors the solr partial search
+                // (*value* over a case-folded field); a query_string wildcard is
+                // case sensitive and misses keyword values that differ in case
+                Map<String, Object> wildcardParams = new HashMap<>();
+
+                wildcardParams.put("value", "*" + escapeWildcard(value) + "*");
+                wildcardParams.put("case_insensitive", Boolean.TRUE);
+
+                Map<String, Object> clauseMap = new HashMap<>();
+
+                clauseMap.put("wildcard", Collections.singletonMap(fieldName, wildcardParams));
+
+                return clauseMap;
             }
         } else {
             String value = paramValue.toString().trim();
 
             if (!value.isEmpty()) {
-                return java.util.Collections.singletonMap("match_phrase", java.util.Collections.singletonMap(fieldName, escapeLucene(value.toLowerCase())));
+                if (dataType == SearchField.DATA_TYPE.STRING) {
+                    // case-insensitive exact match, mirroring the solr
+                    // key_lower_case fields: lowercasing the query against a
+                    // keyword field would miss values that differ in case
+                    Map<String, Object> termParams = new HashMap<>();
+
+                    termParams.put("value", value);
+                    termParams.put("case_insensitive", Boolean.TRUE);
+
+                    Map<String, Object> clauseMap = new HashMap<>();
+
+                    clauseMap.put("term", Collections.singletonMap(fieldName, termParams));
+
+                    return clauseMap;
+                }
+
+                // match_phrase takes literal text: lucene escaping here would
+                // corrupt values containing '-'/'/' etc. (it is only needed for
+                // query_string syntax above)
+                Map<String, Object> phraseParams = new HashMap<>();
+
+                phraseParams.put(fieldName, value);
+
+                Map<String, Object> phrase = new HashMap<>();
+
+                phrase.put("match_phrase", phraseParams);
+
+                return phrase;
             }
         }
 
         return null;
     }
 
-
-    private static Map<String, Object> mkMatchAll() {
-        return java.util.Collections.singletonMap("match_all", java.util.Collections.emptyMap());
-    }
-
-    private static Map<String, Object> queryAndField(String query, String fieldName) {
-        Map<String, Object> params = new java.util.LinkedHashMap<>();
-
-        params.put("query", query);
-        params.put("default_field", fieldName);
-
-        return params;
-    }
-
-    private Map<String, Object> buildDateRange(String fieldName, Date fromDate, Date toDate) {
+    Map<String, Object> buildDateRange(String fieldName, Date fromDate, Date toDate) {
         Map<String, Object> rangeParams = new LinkedHashMap<>();
 
-        rangeParams.put("format", DATE_FORMAT_STR);
+        // epoch millis are timezone-independent and keep sub-second precision,
+        // unlike a formatter with a hardcoded literal zone offset
+        rangeParams.put("format", "epoch_millis");
 
         if (fromDate != null) {
-            rangeParams.put("gte", DATE_FORMAT.get().format(fromDate));
+            rangeParams.put("gte", fromDate.getTime());
         }
 
         if (toDate != null) {
-            rangeParams.put("lte", DATE_FORMAT.get().format(toDate));
+            rangeParams.put("lte", toDate.getTime());
         }
 
-        return java.util.Collections.singletonMap("range", java.util.Collections.singletonMap(fieldName, rangeParams));
+        Map<String, Object> range = new HashMap<>();
+
+        range.put(fieldName, rangeParams);
+
+        Map<String, Object> rangeClause = new HashMap<>();
+
+        rangeClause.put("range", range);
+
+        return rangeClause;
     }
 
     private String[] resolveSortField(SearchCriteria searchCriteria, List<SortField> sortFields) {
@@ -311,6 +384,13 @@ public class OpenSearchUtil {
             }
         }
 
+        if (querySortBy == null && sortBy != null && !sortBy.trim().isEmpty()
+                && sortBy.trim().matches("[A-Za-z0-9_.]+")) {
+            // the caller may request sorting by a known document field without a
+            // declared SortField; accept plain identifiers only (no injection)
+            querySortBy = sortBy.trim();
+        }
+
         if (querySortBy != null) {
             String order = "desc".equalsIgnoreCase(searchCriteria.getSortType()) ? "desc" : "asc";
 
@@ -334,6 +414,14 @@ public class OpenSearchUtil {
         }
 
         return sb.toString();
+    }
+
+    /**
+     * Escapes the wildcard operators for a wildcard clause value: only backslash,
+     * * and ? are operators there, the lucene syntax characters are literal.
+     */
+    static String escapeWildcard(String value) {
+        return value.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?");
     }
 
     public static class OpenSearchSearchResult {

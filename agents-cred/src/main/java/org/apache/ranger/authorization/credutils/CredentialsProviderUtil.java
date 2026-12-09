@@ -66,28 +66,110 @@ public class CredentialsProviderUtil {
     }
 
     public static KerberosCredentialsProvider getKerberosCredentials(String user, String password){
-        KerberosCredentialsProvider credentialsProvider = new KerberosCredentialsProvider();
-        final GSSManager gssManager = GSSManager.getInstance();
+        Subject subject;
         try {
-            final GSSName gssUserPrincipalName = gssManager.createName(user, GSSName.NT_USER_NAME);
-            Subject subject = login(user, password);
-            final GSSCredential credential = doAsPrivilegedWrapper(subject,
-                    (PrivilegedExceptionAction<GSSCredential>) () -> gssManager.createCredential(gssUserPrincipalName,
-                            GSSCredential.DEFAULT_LIFETIME, SPNEGO_OID, GSSCredential.INITIATE_ONLY));
-            credentialsProvider.setCredentials(
-                    new AuthScope(AuthScope.ANY_HOST, AuthScope.ANY_PORT, AuthScope.ANY_REALM, AuthSchemes.SPNEGO),
-                    new KerberosCredentials(credential));
-        } catch (GSSException e) {
-            logger.error("GSSException:", e);
-            throw new RuntimeException(e);
+            subject = login(user, password);
         } catch (PrivilegedActionException e) {
             logger.error("PrivilegedActionException:", e);
             throw new RuntimeException(e);
         }
+        return buildProvider(subject, user);
+    }
+
+    public static KerberosCredentialsProvider buildProvider(Subject subject, String user) {
+        KerberosCredentialsProvider credentialsProvider = new KerberosCredentialsProvider();
+
+        installCredential(subject, user, credentialsProvider);
+
         return credentialsProvider;
     }
 
-    public static synchronized KerberosTicket getTGT(Subject subject) {
+    public static void installCredential(Subject subject, String user, KerberosCredentialsProvider credentialsProvider) {
+        credentialsProvider.setSpnegoCredentials(new KerberosCredentials(buildCredential(subject, user)));
+    }
+
+    /**
+     * Re-logins the subject from the keytab and installs a freshly built SPNEGO
+     * credential into the provider when the current Kerberos ticket has passed
+     * its renewal window (80% of its lifetime) or has expired. A no-op while the
+     * current ticket is young. Never throws: on a failed re-login the provider
+     * keeps its current (stale) credential and the caller treats the write as
+     * failed. Not synchronized — the caller owns the locking (the audit
+     * destination serializes its writes). Returns the subject to use for
+     * subsequent calls (re-login creates a new one).
+     */
+    public static Subject refreshIfNeeded(KerberosCredentialsProvider provider, Subject subject,
+                                          String user, String keytabPath) {
+        KerberosTicket tgt = subject == null ? null : getTGT(subject);
+
+        if (tgt != null && !ticketNeedsRefresh(tgt, System.currentTimeMillis())) {
+            return subject;
+        }
+
+        logger.info("Kerberos ticket is at or past its renewal window: re-creating the SPNEGO credential");
+
+        try {
+            Subject freshSubject = login(user, keytabPath);
+
+            provider.setSpnegoCredentials(new KerberosCredentials(buildCredential(freshSubject, user)));
+
+            return freshSubject;
+        } catch (PrivilegedActionException | RuntimeException e) {
+            // keep the current (stale) credential: the next write fails and the
+            // batch defers as with any other auth failure
+            logger.error("Failed to refresh the Kerberos SPNEGO credential", e);
+
+            return subject;
+        }
+    }
+
+    private static GSSCredential buildCredential(Subject subject, String user) {
+        final GSSManager gssManager = GSSManager.getInstance();
+        try {
+            final GSSName gssUserPrincipalName = gssManager.createName(user, GSSName.NT_USER_NAME);
+
+            return doAsPrivilegedWrapper(subject,
+                    (PrivilegedExceptionAction<GSSCredential>) () -> gssManager.createCredential(gssUserPrincipalName,
+                            GSSCredential.DEFAULT_LIFETIME, SPNEGO_OID, GSSCredential.INITIATE_ONLY));
+        } catch (GSSException | PrivilegedActionException e) {
+            logger.error("Failed to build the Kerberos SPNEGO credential", e);
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * The TGT renewal window check without static state: the ticket is due for
+     * refresh once 80% of its lifetime has passed.
+     */
+    public static boolean ticketNeedsRefresh(KerberosTicket ticket, long now) {
+        long lifetime = ticket.getEndTime().getTime() - ticket.getStartTime().getTime();
+        long renewAt  = ticket.getStartTime().getTime() + (long) (lifetime * 0.8);
+
+        return now >= renewAt;
+    }
+
+    /**
+     * Whether the subject needs a (re-)login: it has no TGT yet, or the TGT is
+     * past its renewal window.
+     */
+    public static boolean ticketDue(Subject subject, long now) {
+        if (subject == null) {
+            return true;
+        }
+
+        try {
+            KerberosTicket tgt = getTGT(subject);
+
+            return tgt == null || ticketNeedsRefresh(tgt, now);
+        } catch (Throwable t) {
+            // a destroyed or unreadable ticket cannot be trusted: treat it as due
+            logger.debug("Kerberos ticket inspection failed: treating the ticket as due", t);
+
+            return true;
+        }
+    }
+
+    public static KerberosTicket getTGT(Subject subject) {
         Set<KerberosTicket> tickets = subject.getPrivateCredentials(KerberosTicket.class);
         for(KerberosTicket ticket: tickets) {
             KerberosPrincipal server = ticket.getServer();
@@ -127,7 +209,7 @@ public class CredentialsProviderUtil {
         return false;
     }
 
-    public static synchronized Subject login(String userPrincipalName, String keytabPath) throws PrivilegedActionException {
+    public static Subject login(String userPrincipalName, String keytabPath) throws PrivilegedActionException {
              Subject sub = AccessController.doPrivileged((PrivilegedExceptionAction<Subject>) () -> {
                 final Subject subject = new Subject(false, Collections.singleton(new KerberosPrincipal(userPrincipalName)),
                         Collections.emptySet(), Collections.emptySet());

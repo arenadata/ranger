@@ -63,10 +63,10 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private String  user;
     private String  password;
     private int     port;
-    private int     noOfShards;
-    private int     noOfReplicas;
-    private int     maxRetry;
-    private long    timeInterval;
+    private volatile int  noOfShards;
+    private volatile int  noOfReplicas;
+    private volatile int  maxRetry;
+    private volatile long timeInterval;
 
     @Override
     public void run() {
@@ -140,9 +140,27 @@ public class OpenSearchIndexBootStrapper extends Thread {
         RestClientBuilder builder = RestClient.builder(hosts);
 
         if (StringUtils.isNotBlank(user) && StringUtils.isNotBlank(password) && !"NONE".equalsIgnoreCase(user) && !"NONE".equalsIgnoreCase(password)) {
-            CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
-            credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
-            builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
+            if (password.contains("keytab") && new java.io.File(password).exists()) {
+                // mirror the elasticsearch bootstrapper: keytab passwords select SPNEGO,
+                // so a Kerberized OpenSearch can be bootstrapped without a pre-created index
+                org.apache.http.auth.AuthSchemeProvider         authProvider     = null;
+                org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistry =
+                        org.apache.http.config.RegistryBuilder.<org.apache.http.auth.AuthSchemeProvider>create()
+                                .register(org.apache.http.client.config.AuthSchemes.SPNEGO, new org.apache.http.impl.auth.SPNegoSchemeFactory())
+                                .build();
+                org.apache.http.client.CredentialsProvider credentialsProvider =
+                        org.apache.ranger.authorization.credutils.CredentialsProviderUtil.getKerberosCredentials(user, password);
+
+                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder
+                        .setDefaultCredentialsProvider(credentialsProvider)
+                        .setDefaultAuthSchemeRegistry(authRegistry));
+
+                LOG.info("Using Kerberos/SPNEGO authentication for OpenSearch bootstrap");
+            } else {
+                CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
+                credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
+                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
+            }
         }
 
         client = builder.build();
@@ -172,7 +190,21 @@ public class OpenSearchIndexBootStrapper extends Thread {
             throw new IOException("Failed to create index '" + index + "': " + result);
         }
 
+        if (!isAcknowledged(result)) {
+            throw new IOException("Index creation was not acknowledged: " + result);
+        }
+
         LOG.info("Create index response: " + result);
+    }
+
+    /**
+     * A create-index call counts as done only when the server acknowledged it for
+     * both the cluster and the shards; an HTTP 2xx alone proves nothing.
+     */
+    static boolean isAcknowledged(String responseBody) throws java.io.IOException {
+        com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(responseBody);
+
+        return root.path("acknowledged").asBoolean(false) && root.path("shards_acknowledged").asBoolean(false);
     }
 
     private String buildCreateIndexBody(String mappingsJson) {
@@ -199,7 +231,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
             throw new IOException("OpenSearch schema file not found: " + schemaPath);
         }
 
-        return new String(Files.readAllBytes(Paths.get(schemaPath)));
+        return new String(Files.readAllBytes(Paths.get(schemaPath)), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private void logErrorAndWait(int retryCounter, String message) {

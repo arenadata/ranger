@@ -19,11 +19,14 @@
 
 package org.apache.ranger.audit.destination;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpHost;
 import org.apache.http.auth.AuthSchemeProvider;
 import org.apache.http.auth.AuthScope;
+import org.apache.http.auth.Credentials;
+import org.apache.http.auth.KerberosCredentials;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.AuthSchemes;
@@ -48,7 +51,9 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.security.PrivilegedActionException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
@@ -58,6 +63,9 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.List;
+
+import javax.security.auth.Subject;
 
 public class OpenSearchAuditDestination extends AuditDestination {
     private static final Logger LOG = LoggerFactory.getLogger(OpenSearchAuditDestination.class);
@@ -88,6 +96,17 @@ public class OpenSearchAuditDestination extends AuditDestination {
     });
 
     private volatile RestClient client;
+
+    private static final long KERBEROS_REFRESH_BACKOFF_NANOS = 60_000_000_000L;
+
+    long kerberosRefreshBackoffNanos = KERBEROS_REFRESH_BACKOFF_NANOS;
+
+    private volatile KerberosCredentialsProvider kerberosProvider;
+    private volatile Subject                     kerberosSubject;
+    private volatile String                      kerberosEffectivePrincipal;
+    private volatile String                      kerberosEffectiveKeytab;
+    private volatile boolean                     kerberosStopped;
+    private long                                 kerberosLastLoginAttemptNanos;
 
     private String index;
     private String user;
@@ -125,6 +144,8 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     @Override
     public void stop() {
+        kerberosStopped = true;
+
         logStatus();
 
         if (client != null) {
@@ -133,6 +154,10 @@ public class OpenSearchAuditDestination extends AuditDestination {
             } catch (Exception e) {
                 LOG.error("Error closing OpenSearch client", e);
             }
+        }
+
+        synchronized (this) {
+            disposeKerberosCredential();
         }
     }
 
@@ -146,65 +171,84 @@ public class OpenSearchAuditDestination extends AuditDestination {
             return true;
         }
 
-        boolean    ret           = false;
         RestClient currentClient = getClient();
 
         if (currentClient == null) {
             LOG.error("OpenSearch client is null. Cannot write audit events.");
-        } else {
+
+            addDeferredCount(events.size());
+
+            return false;
+        }
+
+        if (kerberosEffectivePrincipal != null) {
             try {
-                StringBuilder bulk = new StringBuilder();
+                refreshKerberosCredentials();
+            } catch (Throwable t) {
+                // the refresh must never escape log(): the spool treats an
+                // exception from sendEvent as a delivered batch
+                LOG.error("Kerberos credential refresh failed unexpectedly", t);
+            }
 
-                for (AuditEventBase event : events) {
-                    AuthzAuditEvent     auditEvent = (AuthzAuditEvent) event;
-                    Map<String, Object> doc        = toDoc(auditEvent);
-                    String              id         = (String) doc.get("id");
+            if (kerberosProvider == null || !kerberosProvider.hasCredential()) {
+                // do not send without the configured identity: an anonymous write
+                // could be accepted, and a 401 write would only defer anyway
+                addDeferredCount(events.size());
+                logError("Kerberos credential is not available yet: deferring the batch", (Object) null);
 
-                    if (StringUtils.isBlank(id)) {
-                        id = UUID.randomUUID().toString();
-
-                        doc.put("id", id);
-                    }
-
-                    Map<String, Object> indexProps = new HashMap<>();
-
-                    indexProps.put("_index", index);
-                    indexProps.put("_id", id);
-
-                    bulk.append(MAPPER.writeValueAsString(Map.of("index", indexProps))).append('\n');
-                    bulk.append(MAPPER.writeValueAsString(doc)).append('\n');
-                }
-
-                Request request = new Request("POST", "/_bulk");
-
-                request.setEntity(new NStringEntity(bulk.toString(), ContentType.create("application/x-ndjson", StandardCharsets.UTF_8)));
-
-                Response response   = currentClient.performRequest(request);
-                int      statusCode = response.getStatusLine().getStatusCode();
-
-                if (statusCode >= 400) {
-                    LOG.error("OpenSearch bulk request failed: HTTP {}", statusCode);
-                } else {
-                    String responseBody = EntityUtils.toString(response.getEntity());
-
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> responseMap = MAPPER.readValue(responseBody, Map.class);
-
-                    if (Boolean.TRUE.equals(responseMap.get("errors"))) {
-                        LOG.error("OpenSearch bulk response contains item-level errors");
-                    } else {
-                        ret = true;
-                    }
-                }
-            } catch (Exception e) {
-                LOG.error("Failed to write audit events to OpenSearch", e);
+                return false;
             }
         }
 
-        if (ret) {
-            addSuccessCount(events.size());
-        } else {
-            addFailedCount(events.size());
+        List<AuditEventBase> eventList = new ArrayList<>(events);
+        String               bulk;
+
+        try {
+            StringBuilder payload = new StringBuilder();
+
+            for (AuditEventBase event : eventList) {
+                AuthzAuditEvent     auditEvent = (AuthzAuditEvent) event;
+                Map<String, Object> doc        = toDoc(auditEvent);
+                String              id         = resolveEventId(auditEvent);
+
+                doc.put("id", id);
+
+                Map<String, Object> indexProps = new HashMap<>();
+
+                indexProps.put("_index", index);
+                indexProps.put("_id", id);
+
+                payload.append(MAPPER.writeValueAsString(Map.of("index", indexProps))).append('\n');
+                payload.append(MAPPER.writeValueAsString(doc)).append('\n');
+            }
+
+            bulk = payload.toString();
+        } catch (Exception ex) {
+            addFailedCount(eventList.size());
+            logFailedEvent(eventList, ex);
+
+            return false;
+        }
+
+        boolean ret = false;
+
+        try {
+            Request request = new Request("POST", "/_bulk");
+
+            request.setEntity(new NStringEntity(bulk, ContentType.create("application/x-ndjson", StandardCharsets.UTF_8)));
+
+            Response response   = performBulk(currentClient, request);
+            int      statusCode = response.getStatusLine().getStatusCode();
+
+            if (statusCode >= 400) {
+                addDeferredCount(eventList.size());
+                logError("OpenSearch bulk request failed: HTTP " + statusCode, (Object) null);
+            } else {
+                ret = handleBulkResponse(EntityUtils.toString(response.getEntity()), eventList);
+            }
+        } catch (Throwable t) {
+            addDeferredCount(eventList.size());
+            logError("Failed to write audit events to OpenSearch", t);
         }
 
         return ret;
@@ -212,6 +256,91 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     public boolean isAsync() {
         return true;
+    }
+
+    /**
+     * Keeps the Kerberos credential usable across ticket expiry: the SPNEGO
+     * credential is built once when the client is created, so without this hook
+     * every write after the ticket expires fails with 401 and the batch defers
+     * forever. Every actual login attempt (including failed ones) is recorded
+     * against the backoff window on a monotonic clock; a young healthy ticket
+     * returns without consuming that budget. Never throws — a failed login or
+     * credential build recovers on a later attempt, and until the credential is
+     * installed `log()` defers the batch instead of sending.
+     */
+    private synchronized void refreshKerberosCredentials() {
+        if (kerberosStopped || kerberosEffectivePrincipal == null || kerberosEffectiveKeytab == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+
+        // cheap gate first: a young healthy ticket needs nothing and must not
+        // consume the backoff budget
+        if (kerberosProvider != null && kerberosProvider.hasCredential()
+                && !CredentialsProviderUtil.ticketDue(kerberosSubject, System.currentTimeMillis())) {
+            return;
+        }
+
+        if (now - kerberosLastLoginAttemptNanos < kerberosRefreshBackoffNanos) {
+            return;
+        }
+
+        kerberosLastLoginAttemptNanos = now;
+
+        try {
+            Subject fresh = kerberosLogin(kerberosEffectivePrincipal, kerberosEffectiveKeytab);
+
+            kerberosInstall(fresh, kerberosEffectivePrincipal, kerberosProvider);
+
+            // publish only after the credential is installed: a successful login
+            // with a failed credential build must not make the state look usable
+            kerberosSubject = fresh;
+        } catch (PrivilegedActionException | RuntimeException e) {
+            LOG.error("Kerberos login failed for principal {}: writes defer until a later attempt",
+                    kerberosEffectivePrincipal, e);
+        }
+    }
+
+    /**
+     * Seam for tests and for the JAAS/keytab login itself. Throws when the
+     * login fails; the credential is NOT installed in that case.
+     */
+    protected Subject kerberosLogin(String principal, String keytab) throws PrivilegedActionException {
+        return CredentialsProviderUtil.login(principal, keytab);
+    }
+
+    /**
+     * Seam for tests and for the GSS credential build/install itself. Throws
+     * when the credential cannot be built; the caller must not publish the
+     * subject in that case.
+     */
+    protected void kerberosInstall(Subject subject, String principal, KerberosCredentialsProvider provider) {
+        CredentialsProviderUtil.installCredential(subject, principal, provider);
+    }
+
+    protected Response performBulk(RestClient client, Request request) throws Exception {
+        return client.performRequest(request);
+    }
+
+    boolean kerberosCredentialReady() {
+        return kerberosProvider != null && kerberosProvider.hasCredential();
+    }
+
+    private void disposeKerberosCredential() {
+        if (kerberosProvider == null) {
+            return;
+        }
+
+        try {
+            Credentials creds = kerberosProvider.getCredentials(new AuthScope(AuthScope.ANY_HOST, AuthScope.ANY_PORT, AuthScope.ANY_REALM, AuthSchemes.SPNEGO));
+
+            if (creds instanceof KerberosCredentials) {
+                ((KerberosCredentials) creds).getGSSCredential().dispose();
+            }
+        } catch (Throwable t) {
+            LOG.debug("Failed to dispose the Kerberos SPNEGO credential", t);
+        }
     }
 
     synchronized RestClient getClient() {
@@ -230,10 +359,34 @@ public class OpenSearchAuditDestination extends AuditDestination {
                 String principal = isConfigured(kerberosPrincipal) ? kerberosPrincipal : user;
                 String keytab    = isConfigured(kerberosKeytab) ? kerberosKeytab : password;
 
-                KerberosCredentialsProvider credentialsProvider = CredentialsProviderUtil.getKerberosCredentials(principal, keytab);
-                Lookup<AuthSchemeProvider>  authRegistry        = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
+                kerberosEffectivePrincipal = principal;
+                kerberosEffectiveKeytab    = keytab;
 
-                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider).setDefaultAuthSchemeRegistry(authRegistry));
+                // the provider instance is bound to the client even when the first
+                // login fails: refreshKerberosCredentials() then installs the
+                // credential into THIS instance and recovery works on the same client
+                final KerberosCredentialsProvider providerForClient = new KerberosCredentialsProvider();
+
+                kerberosProvider = providerForClient;
+
+                try {
+                    kerberosLastLoginAttemptNanos = System.nanoTime();
+
+                    Subject fresh = kerberosLogin(principal, keytab);
+
+                    kerberosInstall(fresh, principal, kerberosProvider);
+
+                    // publish only after the credential is installed: a successful
+                    // login with a failed credential build must not make the state
+                    // look usable
+                    kerberosSubject = fresh;
+                } catch (PrivilegedActionException | RuntimeException e) {
+                    LOG.error("Kerberos login failed for principal {}: writes defer until the login succeeds", principal, e);
+                }
+
+                Lookup<AuthSchemeProvider> authRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
+
+                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(providerForClient).setDefaultAuthSchemeRegistry(authRegistry));
 
                 LOG.info("OpenSearch client configured with Kerberos authentication for principal: {}", principal);
             } else if (AUTH_TYPE_BASIC.equals(resolvedAuthType)) {
@@ -315,5 +468,204 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     private static String formatDate(Date date) {
         return date != null ? DATE_FORMAT.get().format(date) : null;
+    }
+
+    /**
+     * Returns the event id used as the document _id. For events without an id a UUID
+     * is generated once and persisted back on the event, so retries (including
+     * filespool replays) reuse the same id and re-indexing stays idempotent.
+     */
+    static String resolveEventId(AuthzAuditEvent event) {
+        String id = event.getEventId();
+
+        if (StringUtils.isBlank(id)) {
+            id = UUID.randomUUID().toString();
+
+            event.setEventId(id);
+        }
+
+        return id;
+    }
+
+    /**
+     * Parses a _bulk API response. OpenSearch 2.0+ items no longer carry the
+     * "_type" field (unlike OpenSearch 1.x/Elasticsearch), which made the
+     * RestHighLevelClient BulkItemResponse parser fail; this parser only relies
+     * on "status" and "error" and is compatible with both layouts.
+     */
+    static BulkResult parseBulkResponse(String responseBody) throws java.io.IOException {
+        JsonNode root = MAPPER.readTree(responseBody);
+
+        // the errors flag must be a strict boolean false to count as success:
+        // a missing field (e.g. a truncated response from a proxy) or a
+        // non-boolean value ("true"/"false" strings) fails safe
+        JsonNode errorsNode = root.get("errors");
+        boolean hasErrors   = !(errorsNode != null && errorsNode.isBoolean() && !errorsNode.booleanValue());
+
+        BulkResult result = new BulkResult(hasErrors);
+
+        for (JsonNode item : root.path("items")) {
+            java.util.Iterator<JsonNode> itemFields = item.elements();
+            JsonNode                     action     = itemFields.hasNext() ? itemFields.next() : item;
+            JsonNode                     errorNode  = action.path("error");
+            String                       error      = null;
+
+            if (!errorNode.isMissingNode() && !errorNode.isNull()) {
+                error = errorNode.path("reason").asText(null);
+
+                if (error == null) {
+                    error = errorNode.path("type").asText(null);
+                }
+
+                if (error == null) {
+                    error = errorNode.asText("unknown error");
+                }
+            }
+
+            int status = action.path("status").asInt(0);
+
+            if (error == null && status >= 400) {
+                error = "HTTP " + status;
+            }
+
+            if (error == null && item.size() == 0) {
+                error = "malformed bulk item";
+            }
+
+            result.addItem(new BulkItemResult(status, error));
+        }
+
+        return result;
+    }
+
+    static final class BulkResult {
+        private final boolean                errors;
+        private final List<BulkItemResult> items = new ArrayList<>();
+
+        BulkResult(boolean errors) {
+            this.errors = errors;
+        }
+
+        boolean hasErrors() {
+            return errors;
+        }
+
+        List<BulkItemResult> getItems() {
+            return items;
+        }
+
+        void addItem(BulkItemResult item) {
+            items.add(item);
+        }
+    }
+
+    static final class BulkItemResult {
+        private final int    status;
+        private final String error;
+
+        BulkItemResult(int status, String error) {
+            this.status = status;
+            this.error  = error;
+        }
+
+        boolean isFailed() {
+            return error != null || status >= 400;
+        }
+
+        String getError() {
+            return error;
+        }
+    }
+
+    /**
+     * Applies the strict bulk-confirmation contract: the batch counts as delivered
+     * only when the response carries exactly one explicitly-acknowledged item per
+     * action with no failures. Transient server failures (429 backpressure, 5xx)
+     * and structurally unknown responses defer the whole batch for retry; other
+     * item failures are accounted per item and the batch position advances.
+     */
+    boolean handleBulkResponse(String responseBody, List<? extends AuditEventBase> eventList) {
+        BulkResult result;
+
+        try {
+            result = parseBulkResponse(responseBody);
+        } catch (Exception parseEx) {
+            addDeferredCount(eventList.size());
+            logError("Failed to parse OpenSearch bulk response", parseEx);
+
+            return false;
+        }
+
+        List<BulkItemResult> items = result.getItems();
+
+        // structural validation: a response that does not carry exactly one
+        // explicitly-acknowledged item per action leaves the outcome unknown, and
+        // neither direction may advance the delivery position
+        if (items.size() != eventList.size()) {
+            addDeferredCount(eventList.size());
+            logError("OpenSearch bulk response carries " + items.size()
+                             + " items for " + eventList.size() + " events: deferring the batch", (Object) null);
+
+            return false;
+        }
+
+        for (BulkItemResult itemResult : items) {
+            if (itemResult.status <= 0) {
+                addDeferredCount(eventList.size());
+                logError("OpenSearch bulk response has an item without an explicit status: deferring the batch", (Object) null);
+
+                return false;
+            }
+        }
+
+        // 429 is OpenSearch backpressure and 5xx is a transient server failure:
+        // either way the whole batch defers and the queue retries it (deterministic
+        // event ids make the replay safe). Accounting these as permanent failures
+        // would drop events exactly under load, when durability matters most
+        for (BulkItemResult itemResult : items) {
+            if (isRetryableStatus(itemResult.status)) {
+                addDeferredCount(eventList.size());
+                logError("OpenSearch bulk response has retryable items (HTTP " + itemResult.status
+                                 + "): deferring the batch for retry", (Object) null);
+
+                return false;
+            }
+        }
+
+        if (!result.hasErrors()) {
+            addSuccessCount(eventList.size());
+
+            return true;
+        }
+
+        // permanent item failures (mapping violations and similar): accounted per
+        // item, the batch position advances — retrying them would never succeed
+        boolean anySuccess = false;
+
+        for (int i = 0; i < items.size(); i++) {
+            AuditEventBase event      = eventList.get(i);
+            BulkItemResult itemResult = items.get(i);
+
+            if (itemResult.isFailed()) {
+                addFailedCount(1);
+                logFailedEvent(java.util.Collections.singletonList(event), itemResult.getError());
+            } else {
+                addSuccessCount(1);
+
+                anySuccess = true;
+            }
+        }
+
+        return anySuccess;
+    }
+
+    /**
+     * Transient server-side statuses that justify replaying the whole batch: 429
+     * backpressure and the 5xx family (the same list the Elasticsearch exporter
+     * uses for document-level retries). 4xx failures need the document or mapping
+     * changed before a replay can help, so they are permanent here.
+     */
+    static boolean isRetryableStatus(int status) {
+        return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
     }
 }
