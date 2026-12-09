@@ -42,6 +42,11 @@
             <artifactId>hppc</artifactId>
             <version>${hppc.version}</version>
         </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${fasterxml.jackson.databind.version}</version>
+        </dependency>
         <!-- ORC's protobuf runtime is required despite the explicit exclusions on orc-core. -->
         <dependency>
             <groupId>com.google.protobuf</groupId>
