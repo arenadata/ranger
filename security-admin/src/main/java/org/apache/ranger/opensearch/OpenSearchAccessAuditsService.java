@@ -138,6 +138,12 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
             for (Map.Entry<String, Object> param : searchCriteria.getParamList().entrySet()) {
                 countCriteria.addParam(param.getKey(), param.getValue());
             }
+
+            // the count must run under the same filters the list applies
+            // (eventId deep-link, user exclusion) or it drifts from searchXAccessAudits
+            applyEventIdParam(countCriteria.getParamList());
+
+            updateUserExclusion(countCriteria.getParamList());
         }
 
         OpenSearchSearchResult result;
@@ -177,6 +183,14 @@ public class OpenSearchAccessAuditsService extends org.apache.ranger.AccessAudit
 
                 for (Object tag : (Collection<?>) tags) {
                     if (tag == null) {
+                        continue;
+                    }
+
+                    if (tag instanceof Map) {
+                        // an already-deserialized tag must not go through
+                        // toString(): that yields {k=v}, not JSON
+                        normalized.add(TAG_MAPPER.readTree(TAG_MAPPER.writeValueAsString(tag)));
+
                         continue;
                     }
 

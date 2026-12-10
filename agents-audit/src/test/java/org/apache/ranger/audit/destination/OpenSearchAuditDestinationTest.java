@@ -36,11 +36,83 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class OpenSearchAuditDestinationTest {
+
+    @Test
+    public void testResolveAuthTypeRejectsUnknownExplicitType() {
+        try {
+            OpenSearchAuditDestination.resolveAuthType("spnego", "user", "pass");
+
+            fail("an unknown explicit authentication.type must not resolve silently into anonymous writes");
+        } catch (IllegalArgumentException expected) {
+            assertTrue("the error must name the offending value",
+                       expected.getMessage().contains("spnego"));
+        }
+    }
+
+    @Test
+    public void testResolveEffectiveAuthTypeExplicitKerberosKeysSelectKerberos() {
+        assertEquals("a fully property-driven kerberos setup must not degrade to anonymous writes",
+                     "kerberos",
+                     OpenSearchAuditDestination.resolveEffectiveAuthType("", "", "", "svc@REALM", "/keytabs/svc.keytab"));
+    }
+
+    @Test
+    public void testResolveEffectiveAuthTypeExplicitBasicWinsOverKerberosKeys() {
+        assertEquals("an explicit authentication.type=basic must win over the kerberos properties",
+                     "basic",
+                     OpenSearchAuditDestination.resolveEffectiveAuthType("basic", "user", "pass", "svc@REALM", "/keytabs/svc.keytab"));
+    }
+
+    @Test
+    public void testHandleBulkResponseAllPermanentFailuresAdvanceTheBatch() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
+        String body = "{\"took\":1,\"errors\":true,\"items\":["
+                      + "{\"index\":{\"status\":400,\"error\":{\"type\":\"illegal_argument_exception\",\"reason\":\"bad mapping\"}}},"
+                      + "{\"index\":{\"status\":404,\"error\":{\"type\":\"index_not_found\",\"reason\":\"no index\"}}}]}";
+
+        assertTrue("a batch with only permanent failures must advance the delivery position - "
+                   + "retrying it can never succeed and would wedge the spool",
+                   dest.handleBulkResponse(body, createEvents("a", "b")));
+    }
+
+    @Test
+    public void testParseBulkResponseRejectsItemsObject() {
+        String body = "{\"took\":1,\"errors\":false,\"items\":{\"index\":{\"status\":201}}}";
+
+        assertThrows(java.io.IOException.class,
+                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+    }
+
+    @Test
+    public void testParseBulkResponseRejectsTrailingContent() {
+        String body = "{\"took\":1,\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}{\"again\":1}";
+
+        assertThrows(java.io.IOException.class,
+                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+    }
+
+    @Test
+    public void testParseBulkResponseRejectsMissingErrorsFlag() {
+        String body = "{\"took\":1,\"items\":[{\"index\":{\"status\":201}}]}";
+
+        assertThrows(java.io.IOException.class,
+                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+    }
+
+    @Test
+    public void testParseBulkResponseRejectsTwoActionItem() {
+        String body = "{\"took\":1,\"errors\":false,\"items\":[{\"index\":{\"status\":201},\"delete\":{\"status\":429}}]}";
+
+        assertThrows(java.io.IOException.class,
+                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+    }
 
     private static AuthzAuditEvent createEvent(String eventId) {
         AuthzAuditEvent event = new AuthzAuditEvent();
@@ -103,14 +175,14 @@ public class OpenSearchAuditDestinationTest {
     }
 
     @Test
-    public void testHandleBulkResponseNonBooleanErrorsFallsBackToItemAccounting() {
+    public void testHandleBulkResponseNonBooleanErrorsIsDeferred() {
         OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
         String body = "{\"errors\":\"false\",\"items\":[" +
                       "{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}";
 
-        assertTrue("non-boolean errors falls back to per-item accounting; both items genuinely succeeded",
-                   dest.handleBulkResponse(body, createEvents("a", "b")));
-
+        assertFalse("a non-boolean errors flag is a structurally untrustworthy body: "
+                    + "the batch must defer, not fall back to per-item accounting",
+                    dest.handleBulkResponse(body, createEvents("a", "b")));
     }
 
     @Test

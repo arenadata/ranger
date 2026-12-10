@@ -88,41 +88,6 @@ public class CredentialsProviderUtil {
         credentialsProvider.setSpnegoCredentials(new KerberosCredentials(buildCredential(subject, user)));
     }
 
-    /**
-     * Re-logins the subject from the keytab and installs a freshly built SPNEGO
-     * credential into the provider when the current Kerberos ticket has passed
-     * its renewal window (80% of its lifetime) or has expired. A no-op while the
-     * current ticket is young. Never throws: on a failed re-login the provider
-     * keeps its current (stale) credential and the caller treats the write as
-     * failed. Not synchronized — the caller owns the locking (the audit
-     * destination serializes its writes). Returns the subject to use for
-     * subsequent calls (re-login creates a new one).
-     */
-    public static Subject refreshIfNeeded(KerberosCredentialsProvider provider, Subject subject,
-                                          String user, String keytabPath) {
-        KerberosTicket tgt = subject == null ? null : getTGT(subject);
-
-        if (tgt != null && !ticketNeedsRefresh(tgt, System.currentTimeMillis())) {
-            return subject;
-        }
-
-        logger.info("Kerberos ticket is at or past its renewal window: re-creating the SPNEGO credential");
-
-        try {
-            Subject freshSubject = login(user, keytabPath);
-
-            provider.setSpnegoCredentials(new KerberosCredentials(buildCredential(freshSubject, user)));
-
-            return freshSubject;
-        } catch (PrivilegedActionException | RuntimeException e) {
-            // keep the current (stale) credential: the next write fails and the
-            // batch defers as with any other auth failure
-            logger.error("Failed to refresh the Kerberos SPNEGO credential", e);
-
-            return subject;
-        }
-    }
-
     private static GSSCredential buildCredential(Subject subject, String user) {
         final GSSManager gssManager = GSSManager.getInstance();
         try {
@@ -139,11 +104,20 @@ public class CredentialsProviderUtil {
 
     /**
      * The TGT renewal window check without static state: the ticket is due for
-     * refresh once 80% of its lifetime has passed.
+     * refresh once 80% of its lifetime has passed. {@code getStartTime()} is
+     * nullable per the KerberosTicket contract — fall back to the auth time,
+     * and treat a ticket without any usable timestamps as due.
      */
     public static boolean ticketNeedsRefresh(KerberosTicket ticket, long now) {
-        long lifetime = ticket.getEndTime().getTime() - ticket.getStartTime().getTime();
-        long renewAt  = ticket.getStartTime().getTime() + (long) (lifetime * 0.8);
+        Date endTime   = ticket.getEndTime();
+        Date startTime = ticket.getStartTime() != null ? ticket.getStartTime() : ticket.getAuthTime();
+
+        if (endTime == null || startTime == null) {
+            return true;
+        }
+
+        long lifetime = endTime.getTime() - startTime.getTime();
+        long renewAt  = startTime.getTime() + (long) (lifetime * 0.8);
 
         return now >= renewAt;
     }

@@ -60,6 +60,45 @@ public class CredentialsProviderUtilTest {
                    CredentialsProviderUtil.ticketNeedsRefresh(ticket, now));
     }
 
+    @Test
+    public void testTicketNeedsRefreshNullStartTimeFallsBackToAuthTime() throws Exception {
+        long   now      = System.currentTimeMillis();
+        long   lifetime = 24 * 60 * 60 * 1000L;
+        KerberosTicket ticket = ticketWithNullStartTime(now - (long) (lifetime * 0.85), lifetime); // 85% consumed
+
+        assertTrue("a ticket with a null start time must fall back to the auth time",
+                   CredentialsProviderUtil.ticketNeedsRefresh(ticket, now));
+    }
+
+    @Test
+    public void testTicketNeedsRefreshWithoutStartAndAuthTimeIsDue() throws Exception {
+        KerberosTicket ticket = ticketWithoutStartAndAuthTime();
+
+        assertTrue("a ticket with neither a start nor an auth time must be treated as due",
+                   CredentialsProviderUtil.ticketNeedsRefresh(ticket, System.currentTimeMillis()));
+    }
+
+    private KerberosTicket ticketWithNullStartTime(long authTime, long lifetime) throws Exception {
+        Date end       = new Date(authTime + lifetime);
+        Date renewTill = new Date(authTime + lifetime);
+
+        return new KerberosTicket(new byte[] {1}, new KerberosPrincipal("user@REALM"),
+                                  new KerberosPrincipal("krbtgt/REALM@REALM"), new byte[] {2}, 0,
+                                  new boolean[9], new Date(authTime), null, end, renewTill,
+                                  new InetAddress[] {InetAddress.getLocalHost()});
+    }
+
+    private KerberosTicket ticketWithoutStartAndAuthTime() throws Exception {
+        long   end       = System.currentTimeMillis() + 24 * 60 * 60 * 1000L;
+        Date   endDate   = new Date(end);
+        Date   renewTill = new Date(end);
+
+        return new KerberosTicket(new byte[] {1}, new KerberosPrincipal("user@REALM"),
+                                  new KerberosPrincipal("krbtgt/REALM@REALM"), new byte[] {2}, 0,
+                                  new boolean[9], null, null, endDate, renewTill,
+                                  new InetAddress[] {InetAddress.getLocalHost()});
+    }
+
     private KerberosTicket ticket(long startTime, long lifetime) throws Exception {
         long   endTime    = startTime + lifetime;
         Date   authTime   = new Date(startTime);

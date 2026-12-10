@@ -19,6 +19,7 @@
 
 package org.apache.ranger.audit.destination;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
@@ -161,19 +162,22 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     @Override
     public void stop() {
-        kerberosStopped = true;
-
-        logStatus();
-
-        if (client != null) {
-            try {
-                client.close();
-            } catch (Exception e) {
-                LOG.error("Error closing OpenSearch client", e);
-            }
-        }
-
+        // one monitor for stop and getClient: a stop racing an in-flight client
+        // build waits for the build to finish and still closes the published
+        // client (a close outside the monitor could miss a just-published one)
         synchronized (this) {
+            kerberosStopped = true;
+
+            logStatus();
+
+            if (client != null) {
+                try {
+                    client.close();
+                } catch (Exception e) {
+                    LOG.error("Error closing OpenSearch client", e);
+                }
+            }
+
             disposeKerberosCredential();
         }
     }
@@ -368,6 +372,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
             }
         } catch (Throwable t) {
             LOG.debug("Failed to dispose the Kerberos SPNEGO credential", t);
+        } finally {
+            // a disposed GSSCredential must never be handed to a new client
+            kerberosProvider.clear();
         }
     }
 
@@ -387,7 +394,7 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
             HttpHost[]        hosts            = Arrays.stream(urls.split(",")).map(String::trim).filter(h -> !h.isEmpty()).map(h -> new HttpHost(h, port, protocol)).toArray(HttpHost[]::new);
             RestClientBuilder builder          = RestClient.builder(hosts);
-            String            resolvedAuthType = resolveAuthType(authType, user, password);
+            String            resolvedAuthType = resolveEffectiveAuthType(authType, user, password, kerberosPrincipal, kerberosKeytab);
 
             final CredentialsProvider kerberosProviderForClient;
             final Lookup<AuthSchemeProvider> kerberosAuthRegistry;
@@ -479,6 +486,30 @@ public class OpenSearchAuditDestination extends AuditDestination {
     }
 
     /**
+     * Resolves the effective authentication scheme for this destination.
+     * Explicit kerberos.principal/kerberos.keytab properties select Kerberos
+     * when {@code authentication.type} does not say otherwise — without this
+     * a fully property-driven Kerberos setup would silently send anonymous
+     * writes. An explicit basic/none type wins over the properties, and an
+     * unknown explicit type propagates the resolution failure.
+     */
+    public static String resolveEffectiveAuthType(final String authType, final String user, final String password,
+                                                  final String kerberosPrincipal, final String kerberosKeytab) {
+        String requestedAuthType = resolveAuthType(authType, user, password);
+        boolean explicitKerberos = isConfigured(kerberosPrincipal) || isConfigured(kerberosKeytab);
+
+        if (AUTH_TYPE_KERBEROS.equals(requestedAuthType) || (StringUtils.isBlank(authType) && explicitKerberos)) {
+            return AUTH_TYPE_KERBEROS;
+        }
+
+        if (explicitKerberos) {
+            LOG.warn("kerberos.principal/kerberos.keytab are set but authentication.type resolves to [{}] - SPNEGO will not be used", requestedAuthType);
+        }
+
+        return requestedAuthType;
+    }
+
+    /**
      * Resolves the authentication scheme. When {@code authentication.type} is set explicitly
      * ({@value AUTH_TYPE_KERBEROS}/{@value AUTH_TYPE_BASIC}/{@value AUTH_TYPE_NONE}) it is honored as-is.
      * When unset, the type is inferred for backward compatibility: a password pointing to an existing
@@ -486,7 +517,16 @@ public class OpenSearchAuditDestination extends AuditDestination {
      */
     public static String resolveAuthType(final String authType, final String user, final String password) {
         if (StringUtils.isNotBlank(authType)) {
-            return authType.trim().toLowerCase(Locale.ROOT);
+            String resolved = authType.trim().toLowerCase(Locale.ROOT);
+
+            // an unknown explicit value must not silently degrade to anonymous
+            // writes: the caller fails the destination init instead
+            if (!AUTH_TYPE_KERBEROS.equals(resolved) && !AUTH_TYPE_BASIC.equals(resolved) && !AUTH_TYPE_NONE.equals(resolved)) {
+                throw new IllegalArgumentException("Unsupported authentication.type [" + authType.trim()
+                        + "]: expected kerberos, basic or none");
+            }
+
+            return resolved;
         }
 
         if (isConfigured(user) && isConfigured(password)) {
@@ -561,23 +601,59 @@ public class OpenSearchAuditDestination extends AuditDestination {
      * on "status" and "error" and is compatible with both layouts.
      */
     static BulkResult parseBulkResponse(String responseBody) throws java.io.IOException {
-        JsonNode root = MAPPER.readTree(responseBody);
+        JsonNode root;
+
+        // a strict read: trailing content after the JSON document means the
+        // body was mangled in transit and cannot be trusted
+        try (JsonParser parser = MAPPER.getFactory().createParser(responseBody)) {
+            root = parser.readValueAsTree();
+
+            if (parser.nextToken() != null) {
+                throw new java.io.IOException("trailing content after the bulk response JSON");
+            }
+        }
+
+        if (!root.isObject()) {
+            throw new java.io.IOException("bulk response is not a JSON object");
+        }
 
         // the errors flag must be a strict boolean false to count as success:
         // a missing field (e.g. a truncated response from a proxy) or a
         // non-boolean value ("true"/"false" strings) fails safe
         JsonNode errorsNode = root.get("errors");
-        boolean hasErrors   = !(errorsNode != null && errorsNode.isBoolean() && !errorsNode.booleanValue());
+
+        if (errorsNode == null || !errorsNode.isBoolean()) {
+            throw new java.io.IOException("bulk response is missing the boolean errors flag");
+        }
+
+        boolean hasErrors = !errorsNode.booleanValue();
+        JsonNode items    = root.get("items");
+
+        if (items == null || !items.isArray()) {
+            throw new java.io.IOException("bulk response items is not a JSON array");
+        }
 
         BulkResult result = new BulkResult(hasErrors);
 
-        for (JsonNode item : root.path("items")) {
-            java.util.Iterator<JsonNode> itemFields = item.elements();
-            JsonNode                     action     = itemFields.hasNext() ? itemFields.next() : item;
-            JsonNode                     errorNode  = action.path("error");
-            String                       error      = null;
+        for (JsonNode item : items) {
+            // exactly one action per item: anything else means the body was
+            // mangled in transit and the whole response cannot be trusted
+            if (!item.isObject() || item.size() != 1) {
+                throw new java.io.IOException("bulk response item is not a single-action object");
+            }
 
-            if (!errorNode.isMissingNode() && !errorNode.isNull()) {
+            JsonNode action     = item.elements().next();
+            JsonNode statusNode = action.get("status");
+
+            if (!action.isObject() || statusNode == null || !statusNode.isInt()) {
+                throw new java.io.IOException("bulk response item is missing an integer status");
+            }
+
+            int    status    = statusNode.asInt();
+            JsonNode errorNode = action.get("error");
+            String   error     = null;
+
+            if (errorNode != null && !errorNode.isNull()) {
                 error = errorNode.path("reason").asText(null);
 
                 if (error == null) {
@@ -589,14 +665,8 @@ public class OpenSearchAuditDestination extends AuditDestination {
                 }
             }
 
-            int status = action.path("status").asInt(0);
-
             if (error == null && status >= 400) {
                 error = "HTTP " + status;
-            }
-
-            if (error == null && item.size() == 0) {
-                error = "malformed bulk item";
             }
 
             result.addItem(new BulkItemResult(status, error));
@@ -705,10 +775,10 @@ public class OpenSearchAuditDestination extends AuditDestination {
             return true;
         }
 
-        // permanent item failures (mapping violations and similar): accounted per
-        // item, the batch position advances — retrying them would never succeed
-        boolean anySuccess = false;
-
+        // permanent item failures (mapping violations and similar): accounted
+        // per item and the batch position advances - retrying them would never
+        // succeed, and holding the spool position would wedge every audit
+        // behind them
         for (int i = 0; i < items.size(); i++) {
             AuditEventBase event      = eventList.get(i);
             BulkItemResult itemResult = items.get(i);
@@ -718,12 +788,10 @@ public class OpenSearchAuditDestination extends AuditDestination {
                 logFailedEvent(java.util.Collections.singletonList(event), itemResult.getError());
             } else {
                 addSuccessCount(1);
-
-                anySuccess = true;
             }
         }
 
-        return anySuccess;
+        return true;
     }
 
     /**

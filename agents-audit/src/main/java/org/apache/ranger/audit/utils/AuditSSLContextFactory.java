@@ -101,28 +101,29 @@ public final class AuditSSLContextFactory {
         String keyStoreFilepwd        = resolver.apply(BaseAuditHandler.RANGER_POLICYMGR_CLIENT_KEY_FILE_PASSWORD);
 
         // "configured" is decided from the raw inputs BEFORE the alias lookup:
-        // an unresolved credential reference must not silently disable TLS
-        if (StringUtils.isEmpty(keyStoreFile) && StringUtils.isEmpty(keyStoreFilepwd) && StringUtils.isEmpty(credentialProviderPath)) {
+        // an unresolved credential reference must not silently disable TLS.
+        // Blank counts as unset: a template may render whitespace-only values.
+        if (StringUtils.isBlank(keyStoreFile) && StringUtils.isBlank(keyStoreFilepwd) && StringUtils.isBlank(credentialProviderPath)) {
             return null;
         }
 
-        if (StringUtils.isNotEmpty(credentialProviderPath)) {
-            if (StringUtils.isEmpty(keyStoreFile)) {
+        if (StringUtils.isNotBlank(credentialProviderPath)) {
+            if (StringUtils.isBlank(keyStoreFile)) {
                 throw new IllegalStateException("xasecure.policymgr.clientssl.keystore.credential.file is set but the keystore path is missing");
             }
 
             keyStoreFilepwd = MiscUtil.getCredentialString(credentialProviderPath, keyStoreAlias);
 
-            if (StringUtils.isEmpty(keyStoreFilepwd)) {
+            if (StringUtils.isBlank(keyStoreFilepwd)) {
                 throw new IllegalStateException("keystore credential alias [" + keyStoreAlias + "] did not resolve in the credential provider");
             }
-        } else if (StringUtils.isEmpty(keyStoreFile) || StringUtils.isEmpty(keyStoreFilepwd)) {
+        } else if (StringUtils.isBlank(keyStoreFile) || StringUtils.isBlank(keyStoreFilepwd)) {
             throw new IllegalStateException("xasecure.policymgr.clientssl.keystore is configured incompletely: both the keystore file and its password are required");
         }
 
         try (InputStream in = new FileInputStream(keyStoreFile)) {
             String keyStoreType = resolver.apply(BaseAuditHandler.RANGER_POLICYMGR_CLIENT_KEY_FILE_TYPE);
-            keyStoreType = StringUtils.isNotEmpty(keyStoreType) ? keyStoreType : KEYSTORE_TYPE_DEFAULT;
+            keyStoreType = StringUtils.isNotBlank(keyStoreType) ? keyStoreType : KEYSTORE_TYPE_DEFAULT;
 
             KeyStore keyStore = KeyStore.getInstance(keyStoreType);
 
@@ -145,27 +146,27 @@ public final class AuditSSLContextFactory {
         String trustStoreFile         = resolver.apply(BaseAuditHandler.RANGER_POLICYMGR_TRUSTSTORE_FILE);
         String trustStoreFilepwd      = resolver.apply(BaseAuditHandler.RANGER_POLICYMGR_TRUSTSTORE_FILE_PASSWORD);
 
-        if (StringUtils.isEmpty(trustStoreFile) && StringUtils.isEmpty(trustStoreFilepwd) && StringUtils.isEmpty(credentialProviderPath)) {
+        if (StringUtils.isBlank(trustStoreFile) && StringUtils.isBlank(trustStoreFilepwd) && StringUtils.isBlank(credentialProviderPath)) {
             return null;
         }
 
-        if (StringUtils.isNotEmpty(credentialProviderPath)) {
-            if (StringUtils.isEmpty(trustStoreFile)) {
+        if (StringUtils.isNotBlank(credentialProviderPath)) {
+            if (StringUtils.isBlank(trustStoreFile)) {
                 throw new IllegalStateException("xasecure.policymgr.clientssl.truststore.credential.file is set but the truststore path is missing");
             }
 
             trustStoreFilepwd = MiscUtil.getCredentialString(credentialProviderPath, trustStoreAlias);
 
-            if (StringUtils.isEmpty(trustStoreFilepwd)) {
+            if (StringUtils.isBlank(trustStoreFilepwd)) {
                 throw new IllegalStateException("truststore credential alias [" + trustStoreAlias + "] did not resolve in the credential provider");
             }
-        } else if (StringUtils.isEmpty(trustStoreFile) || StringUtils.isEmpty(trustStoreFilepwd)) {
+        } else if (StringUtils.isBlank(trustStoreFile) || StringUtils.isBlank(trustStoreFilepwd)) {
             throw new IllegalStateException("xasecure.policymgr.clientssl.truststore is configured incompletely: both the truststore file and its password are required");
         }
 
         try (InputStream in = new FileInputStream(trustStoreFile)) {
             String trustStoreType = resolver.apply(BaseAuditHandler.RANGER_POLICYMGR_TRUSTSTORE_FILE_TYPE);
-            trustStoreType = StringUtils.isNotEmpty(trustStoreType) ? trustStoreType : TRUSTSTORE_TYPE_DEFAULT;
+            trustStoreType = StringUtils.isNotBlank(trustStoreType) ? trustStoreType : TRUSTSTORE_TYPE_DEFAULT;
 
             KeyStore trustStore = KeyStore.getInstance(trustStoreType);
 

@@ -66,6 +66,8 @@ public class OpenSearchAccessAuditsServiceTest {
         String json = OpenSearchAccessAuditsService.normalizeTags(Arrays.asList(tag));
 
         assertValidJsonArrayOfObjects(json);
+        assertTrue("a map tag must keep its type value instead of its toString()",
+                   json.contains("\"PII\"") && !json.contains("{type="));
     }
 
     @Test
