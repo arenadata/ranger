@@ -289,4 +289,51 @@ public class OpenSearchAuditDestinationTest {
             dest.stop();
         }
     }
+
+    @Test
+    public void testBrokenSslConfigDefersWithoutClientOrKdcCalls() throws Exception {
+        // codex round-3 regression: an invalid explicit SSL store must produce
+        // zero client creation and zero kerberos login attempts
+        final int[] loginAttempts = {0};
+        final int[] httpAttempts  = {0};
+
+        java.util.Properties props = new java.util.Properties();
+        props.setProperty("ranger.audit.opensearch.urls", "localhost");
+        props.setProperty("ranger.audit.opensearch.authentication.type", "kerberos");
+        props.setProperty("ranger.audit.opensearch.kerberos.principal", "user@REALM");
+        props.setProperty("ranger.audit.opensearch.kerberos.keytab", "/dev/null");
+        // configured but broken: the keystore file does not exist
+        props.setProperty("xasecure.policymgr.clientssl.keystore", "/nonexistent/keystore.p12");
+        props.setProperty("xasecure.policymgr.clientssl.keystore.type", "pkcs12");
+        props.setProperty("xasecure.policymgr.clientssl.keystore.password", "whatever");
+        props.setProperty("xasecure.policymgr.clientssl.truststore", "/nonexistent/truststore.p12");
+        props.setProperty("xasecure.policymgr.clientssl.truststore.type", "pkcs12");
+        props.setProperty("xasecure.policymgr.clientssl.truststore.password", "whatever");
+
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination() {
+            @Override
+            protected Subject kerberosLogin(String principal, String keytab) {
+                loginAttempts[0]++;
+
+                return new Subject();
+            }
+
+            @Override
+            protected Response performBulk(RestClient client, Request request) throws Exception {
+                httpAttempts[0]++;
+
+                throw new java.io.IOException("no real http in the test");
+            }
+        };
+
+        dest.init(props, "ranger.audit.opensearch");
+
+        assertFalse("a broken TLS configuration must defer the batch",
+                    dest.log(new ArrayList<>(createEvents("a", "b"))));
+        assertFalse(dest.log(new ArrayList<>(createEvents("c", "d"))));
+        assertEquals("no kerberos login while the TLS configuration is broken",
+                     0, loginAttempts[0]);
+        assertEquals("no HTTP while the TLS configuration is broken",
+                     0, httpAttempts[0]);
+    }
 }

@@ -32,6 +32,9 @@ import org.elasticsearch.client.Request;
 import org.elasticsearch.client.Response;
 import org.elasticsearch.client.RestClient;
 import org.elasticsearch.client.RestClientBuilder;
+import org.apache.ranger.audit.utils.AuditSSLContextFactory;
+
+import javax.net.ssl.SSLContext;
 
 import java.io.File;
 import java.io.IOException;
@@ -139,29 +142,59 @@ public class OpenSearchIndexBootStrapper extends Thread {
 
         RestClientBuilder builder = RestClient.builder(hosts);
 
-        if (StringUtils.isNotBlank(user) && StringUtils.isNotBlank(password) && !"NONE".equalsIgnoreCase(user) && !"NONE".equalsIgnoreCase(password)) {
-            if (password.contains("keytab") && new java.io.File(password).exists()) {
-                // mirror the elasticsearch bootstrapper: keytab passwords select SPNEGO,
-                // so a Kerberized OpenSearch can be bootstrapped without a pre-created index
-                org.apache.http.auth.AuthSchemeProvider         authProvider     = null;
-                org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistry =
-                        org.apache.http.config.RegistryBuilder.<org.apache.http.auth.AuthSchemeProvider>create()
-                                .register(org.apache.http.client.config.AuthSchemes.SPNEGO, new org.apache.http.impl.auth.SPNegoSchemeFactory())
-                                .build();
-                org.apache.http.client.CredentialsProvider credentialsProvider =
-                        org.apache.ranger.authorization.credutils.CredentialsProviderUtil.getKerberosCredentials(user, password);
+        SSLContext sslContext;
 
-                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder
-                        .setDefaultCredentialsProvider(credentialsProvider)
-                        .setDefaultAuthSchemeRegistry(authRegistry));
+        try {
+            sslContext = AuditSSLContextFactory.getSSLContext(key -> EmbeddedServerUtil.getConfig(key, ""));
+        } catch (RuntimeException sslConfigError) {
+            // fail safe: the bootstrap must not create the index over an
+            // untrusted or misconfigured channel
+            LOG.log(java.util.logging.Level.SEVERE, "Audit SSL configuration error: bootstrap cannot start", sslConfigError);
 
-                LOG.info("Using Kerberos/SPNEGO authentication for OpenSearch bootstrap");
-            } else {
-                CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
-                credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
-                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
-            }
+            return;
         }
+
+        boolean kerberos = StringUtils.isNotBlank(user) && StringUtils.isNotBlank(password)
+                && password.contains("keytab") && new java.io.File(password).exists();
+
+        org.apache.http.client.CredentialsProvider credentialsProvider = null;
+        org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistry = null;
+
+        if (kerberos) {
+            // mirror the elasticsearch bootstrapper: keytab passwords select SPNEGO,
+            // so a Kerberized OpenSearch can be bootstrapped without a pre-created index
+            credentialsProvider = org.apache.ranger.authorization.credutils.CredentialsProviderUtil.getKerberosCredentials(user, password);
+            authRegistry = org.apache.http.config.RegistryBuilder.<org.apache.http.auth.AuthSchemeProvider>create()
+                    .register(org.apache.http.client.config.AuthSchemes.SPNEGO, new org.apache.http.impl.auth.SPNegoSchemeFactory())
+                    .build();
+
+            LOG.info("Using Kerberos/SPNEGO authentication for OpenSearch bootstrap");
+        } else if (StringUtils.isNotBlank(user) && StringUtils.isNotBlank(password)
+                && !"NONE".equalsIgnoreCase(user) && !"NONE".equalsIgnoreCase(password)) {
+            credentialsProvider = new BasicCredentialsProvider();
+            credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
+        }
+
+        // one combined callback: RestClientBuilder has a single callback slot,
+        // so TLS and credentials must be applied together
+        final org.apache.http.client.CredentialsProvider credentialsProviderFinal = credentialsProvider;
+        final org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistryFinal = authRegistry;
+
+        builder.setHttpClientConfigCallback(httpClientBuilder -> {
+            if (sslContext != null) {
+                httpClientBuilder.setSSLContext(sslContext);
+            }
+
+            if (credentialsProviderFinal != null) {
+                httpClientBuilder.setDefaultCredentialsProvider(credentialsProviderFinal);
+
+                if (authRegistryFinal != null) {
+                    httpClientBuilder.setDefaultAuthSchemeRegistry(authRegistryFinal);
+                }
+            }
+
+            return httpClientBuilder;
+        });
 
         client = builder.build();
     }

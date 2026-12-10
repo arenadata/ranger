@@ -32,6 +32,7 @@ import org.apache.http.impl.auth.SPNegoSchemeFactory;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.ranger.audit.destination.OpenSearchAuditDestination;
 import org.apache.ranger.authorization.credutils.CredentialsProviderUtil;
+import org.apache.ranger.audit.utils.AuditSSLContextFactory;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
 import org.apache.ranger.common.PropertiesUtil;
 import org.elasticsearch.client.RestClient;
@@ -42,6 +43,8 @@ import org.springframework.stereotype.Component;
 
 import javax.security.auth.Subject;
 import javax.security.auth.kerberos.KerberosTicket;
+
+import javax.net.ssl.SSLContext;
 
 import java.security.PrivilegedActionException;
 import java.util.Arrays;
@@ -151,7 +154,9 @@ public class OpenSearchMgr {
                             subject        = CredentialsProviderUtil.login(loginPrincipal, loginKeytab);
                         }
 
-                        RestClientBuilder builder = buildRestClientBuilder(urls, protocol, user, password, port, authType, kerberosPrincipal, kerberosKeytab);
+                        SSLContext sslContext = AuditSSLContextFactory.getSSLContext(PropertiesUtil::getProperty);
+
+                        RestClientBuilder builder = buildRestClientBuilder(urls, protocol, user, password, port, authType, kerberosPrincipal, kerberosKeytab, sslContext);
 
                         client = builder.build();
                         me     = client;
@@ -166,10 +171,14 @@ public class OpenSearchMgr {
     }
 
     public static RestClientBuilder buildRestClientBuilder(String urls, String protocol, String user, String password, int port) {
-        return buildRestClientBuilder(urls, protocol, user, password, port, "", "", "");
+        return buildRestClientBuilder(urls, protocol, user, password, port, "", "", "", null);
     }
 
     public static RestClientBuilder buildRestClientBuilder(String urls, String protocol, String user, String password, int port, String authType, String kerberosPrincipal, String kerberosKeytab) {
+        return buildRestClientBuilder(urls, protocol, user, password, port, authType, kerberosPrincipal, kerberosKeytab, null);
+    }
+
+    public static RestClientBuilder buildRestClientBuilder(String urls, String protocol, String user, String password, int port, String authType, String kerberosPrincipal, String kerberosKeytab, SSLContext sslContext) {
         HttpHost[] hosts = Arrays.stream(urls.split(",")).map(String::trim).filter(h -> !h.isEmpty()).map(h -> new HttpHost(h, port, protocol)).toArray(HttpHost[]::new);
 
         RestClientBuilder builder = RestClient.builder(hosts);
@@ -184,6 +193,10 @@ public class OpenSearchMgr {
             Lookup<AuthSchemeProvider> authRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
 
             builder.setHttpClientConfigCallback(httpClientBuilder -> {
+                if (sslContext != null) {
+                    httpClientBuilder.setSSLContext(sslContext);
+                }
+
                 httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider);
                 httpClientBuilder.setDefaultAuthSchemeRegistry(authRegistry);
                 return httpClientBuilder;
@@ -191,7 +204,21 @@ public class OpenSearchMgr {
         } else if (OpenSearchAuditDestination.AUTH_TYPE_BASIC.equals(resolvedAuthType)) {
             CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
             credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
-            builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
+
+            builder.setHttpClientConfigCallback(httpClientBuilder -> {
+                if (sslContext != null) {
+                    httpClientBuilder.setSSLContext(sslContext);
+                }
+
+                httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider);
+                return httpClientBuilder;
+            });
+        } else if (sslContext != null) {
+            // no-auth over a custom-CA https endpoint: TLS only
+            builder.setHttpClientConfigCallback(httpClientBuilder -> {
+                httpClientBuilder.setSSLContext(sslContext);
+                return httpClientBuilder;
+            });
         }
 
         return builder;

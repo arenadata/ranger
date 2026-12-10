@@ -40,6 +40,7 @@ import org.apache.http.util.EntityUtils;
 import org.apache.ranger.audit.model.AuditEventBase;
 import org.apache.ranger.audit.model.AuthzAuditEvent;
 import org.apache.ranger.audit.provider.MiscUtil;
+import org.apache.ranger.audit.utils.AuditSSLContextFactory;
 import org.apache.ranger.authorization.credutils.CredentialsProviderUtil;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
 import org.elasticsearch.client.Request;
@@ -64,6 +65,8 @@ import java.util.Properties;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.List;
+
+import javax.net.ssl.SSLContext;
 
 import javax.security.auth.Subject;
 
@@ -101,6 +104,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     long kerberosRefreshBackoffNanos = KERBEROS_REFRESH_BACKOFF_NANOS;
 
+    private volatile SSLContext sslContext;
+    private volatile boolean    sslConfigError;
+
     private volatile KerberosCredentialsProvider kerberosProvider;
     private volatile Subject                     kerberosSubject;
     private volatile String                      kerberosEffectivePrincipal;
@@ -137,9 +143,20 @@ public class OpenSearchAuditDestination extends AuditDestination {
         this.kerberosPrincipal = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_KERBEROS_PRINCIPAL, "");
         this.kerberosKeytab    = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_KERBEROS_KEYTAB, "");
 
-        LOG.info("OpenSearchAuditDestination.init(): urls={}, port={}, index={}", urls, port, index);
+        try {
+            this.sslContext = AuditSSLContextFactory.getSSLContext(props);
+        } catch (RuntimeException sslConfigError) {
+            // fail safe: writes defer instead of falling back to the JVM trust
+            LOG.error("Audit SSL configuration error: writes defer until the SSL configuration is fixed", sslConfigError);
 
-        getClient();
+            this.sslConfigError = true;
+        }
+
+        LOG.info("OpenSearchAuditDestination.init(): urls={}, port={}, index={}, ssl={}", urls, port, index, sslContext != null);
+
+        if (!sslConfigError) {
+            getClient();
+        }
     }
 
     @Override
@@ -169,6 +186,17 @@ public class OpenSearchAuditDestination extends AuditDestination {
     public boolean log(Collection<AuditEventBase> events) {
         if (events == null || events.isEmpty()) {
             return true;
+        }
+
+        // the TLS and kerberos gates run BEFORE client creation: nothing is sent
+        // and no KDC call happens while the configuration is known-broken
+        // a known-broken TLS configuration must not create a client with
+        // default trust or send over an untrusted channel
+        if (sslConfigError) {
+            addDeferredCount(events.size());
+            logError("Audit SSL configuration error: deferring the batch", (Object) null);
+
+            return false;
         }
 
         RestClient currentClient = getClient();
@@ -344,6 +372,12 @@ public class OpenSearchAuditDestination extends AuditDestination {
     }
 
     synchronized RestClient getClient() {
+        if (sslConfigError) {
+            // a known-broken TLS configuration must not create a client with
+            // default trust or trigger a JAAS login
+            return null;
+        }
+
         if (client == null) {
             if (StringUtils.isBlank(urls) || "NONE".equalsIgnoreCase(urls)) {
                 LOG.error("OpenSearch URLs not configured");
@@ -354,6 +388,10 @@ public class OpenSearchAuditDestination extends AuditDestination {
             HttpHost[]        hosts            = Arrays.stream(urls.split(",")).map(String::trim).filter(h -> !h.isEmpty()).map(h -> new HttpHost(h, port, protocol)).toArray(HttpHost[]::new);
             RestClientBuilder builder          = RestClient.builder(hosts);
             String            resolvedAuthType = resolveAuthType(authType, user, password);
+
+            final CredentialsProvider kerberosProviderForClient;
+            final Lookup<AuthSchemeProvider> kerberosAuthRegistry;
+            final CredentialsProvider basicProviderForClient;
 
             if (AUTH_TYPE_KERBEROS.equals(resolvedAuthType)) {
                 String principal = isConfigured(kerberosPrincipal) ? kerberosPrincipal : user;
@@ -368,6 +406,8 @@ public class OpenSearchAuditDestination extends AuditDestination {
                 final KerberosCredentialsProvider providerForClient = new KerberosCredentialsProvider();
 
                 kerberosProvider = providerForClient;
+                kerberosProviderForClient = providerForClient;
+                basicProviderForClient    = null;
 
                 try {
                     kerberosLastLoginAttemptNanos = System.nanoTime();
@@ -384,20 +424,47 @@ public class OpenSearchAuditDestination extends AuditDestination {
                     LOG.error("Kerberos login failed for principal {}: writes defer until the login succeeds", principal, e);
                 }
 
-                Lookup<AuthSchemeProvider> authRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
-
-                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(providerForClient).setDefaultAuthSchemeRegistry(authRegistry));
+                kerberosAuthRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
 
                 LOG.info("OpenSearch client configured with Kerberos authentication for principal: {}", principal);
-            } else if (AUTH_TYPE_BASIC.equals(resolvedAuthType)) {
-                CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
-
-                credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
-
-                builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
-
-                LOG.info("OpenSearch client configured with basic authentication for user: {}", user);
             } else {
+                kerberosProviderForClient = null;
+                kerberosAuthRegistry      = null;
+
+                if (AUTH_TYPE_BASIC.equals(resolvedAuthType)) {
+                    final CredentialsProvider basic = new BasicCredentialsProvider();
+
+                    basic.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
+
+                    basicProviderForClient = basic;
+
+                    LOG.info("OpenSearch client configured with basic authentication for user: {}", user);
+                } else {
+                    basicProviderForClient = null;
+                }
+            }
+
+            // one combined callback: RestClientBuilder has a single callback slot,
+            // so the SSL context and the credentials must be applied together
+            final CredentialsProvider basicProviderFinal = basicProviderForClient;
+            final Lookup<AuthSchemeProvider> registryFinal = kerberosAuthRegistry;
+
+            builder.setHttpClientConfigCallback(httpClientBuilder -> {
+                if (sslContext != null) {
+                    httpClientBuilder.setSSLContext(sslContext);
+                }
+
+                if (kerberosProviderForClient != null) {
+                    httpClientBuilder.setDefaultCredentialsProvider(kerberosProviderForClient);
+                    httpClientBuilder.setDefaultAuthSchemeRegistry(registryFinal);
+                } else if (basicProviderFinal != null) {
+                    httpClientBuilder.setDefaultCredentialsProvider(basicProviderFinal);
+                }
+
+                return httpClientBuilder;
+            });
+
+            if (AUTH_TYPE_NONE.equals(resolvedAuthType)) {
                 LOG.info("OpenSearch client configured without authentication");
             }
 
