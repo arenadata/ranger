@@ -44,6 +44,26 @@ public class RangerHiveResourceTest {
     }
 
     @Test
+    public void testOwnerSourceIsReadOnce() {
+        CountingOwnerResource ownerSource = new CountingOwnerResource("alice");
+        RangerHiveResource resource = new RangerHiveResource(HiveObjectType.TABLE, "db1", "t1", null, ownerSource);
+
+        assertEquals("alice", resource.getOwnerUser());
+        assertEquals("alice", resource.getOwnerUser());
+        assertEquals(1, ownerSource.ownerReads);
+    }
+
+    @Test
+    public void testOwnerSourceWithoutOwnerIsReadOnce() {
+        CountingOwnerResource ownerSource = new CountingOwnerResource(null);
+        RangerHiveResource resource = new RangerHiveResource(HiveObjectType.TABLE, "db1", "t1", null, ownerSource);
+
+        assertNull(resource.getOwnerUser());
+        assertNull(resource.getOwnerUser());
+        assertEquals(1, ownerSource.ownerReads);
+    }
+
+    @Test
     public void testOwnerSetOnTheResourceWins() {
         CountingOwnerResource ownerSource = new CountingOwnerResource("alice");
         RangerHiveResource resource = new RangerHiveResource(HiveObjectType.TABLE, "db1", "t1", null, ownerSource);

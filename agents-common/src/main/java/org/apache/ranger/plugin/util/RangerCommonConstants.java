@@ -188,4 +188,13 @@ public class RangerCommonConstants {
 			"      }\n" +
 			"    );\n" +
 			"}; ";
+
+	public static final String SCRIPT_DEFINE_OWNER_USER = "if (RES) {\n" +
+			"    Object.defineProperty(\n" +
+			"      RES, '_ownerUser', {\n" +
+			"          get: function() { return ctx.getResourceOwnerUser(); },\n" +
+			"          enumerable: true\n" +
+			"      }\n" +
+			"    );\n" +
+			"}; ";
 }
