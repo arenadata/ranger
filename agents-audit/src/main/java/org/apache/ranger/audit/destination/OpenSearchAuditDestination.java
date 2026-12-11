@@ -32,9 +32,7 @@ import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.AuthSchemes;
 import org.apache.http.config.Lookup;
-import org.apache.http.config.RegistryBuilder;
 import org.apache.http.entity.ContentType;
-import org.apache.http.impl.auth.SPNegoSchemeFactory;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.nio.entity.NStringEntity;
 import org.apache.http.util.EntityUtils;
@@ -84,6 +82,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
     public static final String CONFIG_AUTH_TYPE           = "authentication.type";
     public static final String CONFIG_KERBEROS_PRINCIPAL  = "kerberos.principal";
     public static final String CONFIG_KERBEROS_KEYTAB     = "kerberos.keytab";
+    public static final String CONFIG_KERBEROS_STRIP_PORT = "kerberos.strip.port";
+    public static final String CONFIG_KERBEROS_USE_CANONICAL = "kerberos.use.canonical.hostname";
+    public static final String CONFIG_KERBEROS_SPN        = "kerberos.spn";
     public static final String DEFAULT_INDEX              = "ranger_audits";
 
     public static final String AUTH_TYPE_KERBEROS = "kerberos";
@@ -124,6 +125,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
     private String authType;
     private String kerberosPrincipal;
     private String kerberosKeytab;
+    private boolean kerberosStripPort = true;
+    private boolean kerberosUseCanonicalHostname = true;
+    private String  kerberosExplicitSpn;
 
     public OpenSearchAuditDestination() {
         propPrefix = CONFIG_PREFIX;
@@ -143,6 +147,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
         this.authType          = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_AUTH_TYPE, "");
         this.kerberosPrincipal = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_KERBEROS_PRINCIPAL, "");
         this.kerberosKeytab    = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_KERBEROS_KEYTAB, "");
+        this.kerberosStripPort = MiscUtil.getBooleanProperty(props, propPrefix + "." + CONFIG_KERBEROS_STRIP_PORT, true);
+        this.kerberosUseCanonicalHostname = MiscUtil.getBooleanProperty(props, propPrefix + "." + CONFIG_KERBEROS_USE_CANONICAL, true);
+        this.kerberosExplicitSpn = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_KERBEROS_SPN, "");
 
         try {
             this.sslContext = AuditSSLContextFactory.getSSLContext(props);
@@ -431,7 +438,8 @@ public class OpenSearchAuditDestination extends AuditDestination {
                     LOG.error("Kerberos login failed for principal {}: writes defer until the login succeeds", principal, e);
                 }
 
-                kerberosAuthRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
+                kerberosAuthRegistry = CredentialsProviderUtil.createSpnegoAuthSchemeRegistry(kerberosStripPort,
+                        kerberosUseCanonicalHostname, isConfigured(kerberosExplicitSpn) ? kerberosExplicitSpn.trim() : null);
 
                 LOG.info("OpenSearch client configured with Kerberos authentication for principal: {}", principal);
             } else {

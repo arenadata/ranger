@@ -19,15 +19,23 @@
 
 package org.apache.ranger.authorization.credutils;
 
+import org.apache.http.auth.AuthScheme;
+import org.apache.http.auth.AuthSchemeProvider;
 import org.apache.http.auth.AuthScope;
+import org.apache.http.auth.Credentials;
 import org.apache.http.auth.KerberosCredentials;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.AuthSchemes;
 import org.apache.hadoop.security.authentication.util.SubjectUtil;
+import org.apache.http.config.Lookup;
+import org.apache.http.config.RegistryBuilder;
+import org.apache.http.impl.auth.SPNegoScheme;
 import org.apache.http.impl.client.BasicCredentialsProvider;
+import org.apache.http.protocol.HttpContext;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
 import org.apache.ranger.authorization.credutils.kerberos.KeytabJaasConf;
+import org.ietf.jgss.GSSContext;
 import org.ietf.jgss.GSSCredential;
 import org.ietf.jgss.GSSException;
 import org.ietf.jgss.GSSManager;
@@ -52,6 +60,7 @@ import java.util.Set;
 public class CredentialsProviderUtil {
     private static final Logger logger = LoggerFactory.getLogger(CredentialsProviderUtil.class);
     private static final Oid SPNEGO_OID = getSpnegoOid();
+    private static final Oid KRB5_PRINCIPAL_NAME_OID = getKrb5PrincipalNameOid();
     private static final String CRED_CONF_NAME = "ESClientLoginConf";
     public static long ticketExpireTime80 = 0;
 
@@ -63,6 +72,94 @@ public class CredentialsProviderUtil {
             throw new RuntimeException(gsse);
         }
         return oid;
+    }
+
+    private static Oid getKrb5PrincipalNameOid() {
+        Oid oid = null;
+        try {
+            oid = new Oid("1.2.840.113554.1.2.2.1");
+        } catch (GSSException gsse) {
+            throw new RuntimeException(gsse);
+        }
+        return oid;
+    }
+
+    /**
+     * The SPNEGO auth-scheme registry with explicit control over the three
+     * knobs the zero-argument {@code new SPNegoSchemeFactory()} hides. Defaults
+     * {@code (true, true, null)} reproduce that factory byte-for-byte:
+     * {@code stripPort=true} keeps the port out of the service principal,
+     * {@code useCanonicalHostname=true} keeps the legacy reverse-DNS
+     * canonicalization, {@code explicitSpn=null} builds {@code HTTP@host}.
+     * Behind k8s Services / VIPs set {@code useCanonicalHostname=false} (and
+     * optionally an explicit {@code HTTP/<host>[@REALM]} principal) so the SPN
+     * is deterministic and independent of DNS reverse lookups.
+     */
+    public static Lookup<AuthSchemeProvider> createSpnegoAuthSchemeRegistry(final boolean stripPort,
+                                                                            final boolean useCanonicalHostname,
+                                                                            final String explicitSpn) {
+        final String spn = explicitSpn == null ? null : explicitSpn.trim();
+
+        return RegistryBuilder.<AuthSchemeProvider>create()
+               .register(AuthSchemes.SPNEGO, new AuthSchemeProvider() {
+                   @Override
+                   public AuthScheme create(HttpContext context) {
+                       return spn != null
+                              ? new ExplicitSpnSpnegoScheme(stripPort, useCanonicalHostname, spn)
+                              : new SPNegoScheme(stripPort, useCanonicalHostname);
+                   }
+               })
+               .build();
+    }
+
+    /**
+     * Byte-code parity with {@code new SPNegoSchemeFactory()} on httpclient
+     * 4.5.13: stripPort=true, useCanonicalHostname=true, no explicit SPN.
+     */
+    public static Lookup<AuthSchemeProvider> createSpnegoAuthSchemeRegistry() {
+        return createSpnegoAuthSchemeRegistry(true, true, null);
+    }
+
+    /**
+     * The GSS name type for a configured explicit service principal:
+     * {@code HTTP@<host>} imports as a host-based service (the realm is
+     * resolved through domain_realm), {@code HTTP/<host>[@REALM]} imports as a
+     * literal Kerberos principal.
+     */
+    static Oid spnegoNameType(String spn) throws GSSException {
+        return spn.contains("/") ? KRB5_PRINCIPAL_NAME_OID : GSSName.NT_HOSTBASED_SERVICE;
+    }
+
+    /**
+     * SPNegoScheme whose service principal is the configured one. The base
+     * scheme always builds {@code HTTP@<host>} (possibly DNS-canonicalized)
+     * and imports it as NT_HOSTBASED_SERVICE; this subclass imports the
+     * configured principal directly, so the SPN is deterministic and
+     * independent of reverse DNS.
+     */
+    private static final class ExplicitSpnSpnegoScheme extends SPNegoScheme {
+        private final String explicitSpn;
+
+        ExplicitSpnSpnegoScheme(boolean stripPort, boolean useCanonicalHostname, String explicitSpn) {
+            super(stripPort, useCanonicalHostname);
+
+            this.explicitSpn = explicitSpn;
+        }
+
+        @Override
+        protected byte[] generateGSSToken(byte[] input, Oid oid, String authServer, Credentials credentials) throws GSSException {
+            // ignore authServer: the configured principal is authoritative
+            GSSManager   manager  = GSSManager.getInstance();
+            GSSName      gssName  = manager.createName(explicitSpn, spnegoNameType(explicitSpn));
+            GSSCredential gssCred = credentials instanceof KerberosCredentials
+                                   ? ((KerberosCredentials) credentials).getGSSCredential()
+                                   : null;
+            GSSContext   context  = manager.createContext(gssName.canonicalize(oid), oid, gssCred, GSSContext.DEFAULT_LIFETIME);
+
+            context.requestMutualAuth(true);
+
+            return context.initSecContext(input == null ? new byte[0] : input, 0, input == null ? 0 : input.length);
+        }
     }
 
     public static KerberosCredentialsProvider getKerberosCredentials(String user, String password){

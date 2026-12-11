@@ -19,6 +19,11 @@
 
 package org.apache.ranger.authorization.credutils;
 
+import org.apache.http.auth.AuthScheme;
+import org.apache.http.client.config.AuthSchemes;
+import org.apache.http.impl.auth.SPNegoScheme;
+import org.ietf.jgss.GSSName;
+import org.ietf.jgss.Oid;
 import org.junit.Test;
 
 import javax.security.auth.kerberos.KerberosPrincipal;
@@ -26,6 +31,7 @@ import javax.security.auth.kerberos.KerberosTicket;
 import java.net.InetAddress;
 import java.util.Date;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -58,6 +64,36 @@ public class CredentialsProviderUtilTest {
 
         assertTrue("an expired ticket must refresh",
                    CredentialsProviderUtil.ticketNeedsRefresh(ticket, now));
+    }
+
+    @Test
+    public void testSpnegoRegistryDefaultsMatchZeroArgFactory() {
+        AuthScheme scheme = CredentialsProviderUtil.createSpnegoAuthSchemeRegistry()
+                              .lookup(AuthSchemes.SPNEGO).create(null);
+
+        assertTrue("default registry must produce the plain SPNegoScheme (0-arg factory parity)",
+                   scheme instanceof SPNegoScheme);
+    }
+
+    @Test
+    public void testSpnegoRegistryExplicitSpnProducesConfiguredPrincipalScheme() {
+        AuthScheme scheme = CredentialsProviderUtil.createSpnegoAuthSchemeRegistry(true, false, "HTTP@vip.corp")
+                              .lookup(AuthSchemes.SPNEGO).create(null);
+
+        assertTrue("an explicit SPN must switch the registry to the configured-principal scheme",
+                   "ExplicitSpnSpnegoScheme".equals(scheme.getClass().getSimpleName()));
+    }
+
+    @Test
+    public void testSpnegoNameTypeHostbasedForAtForm() throws Exception {
+        assertEquals(GSSName.NT_HOSTBASED_SERVICE,
+                     CredentialsProviderUtil.spnegoNameType("HTTP@os.host"));
+    }
+
+    @Test
+    public void testSpnegoNameTypePrincipalForSlashForm() throws Exception {
+        assertEquals(new Oid("1.2.840.113554.1.2.2.1"),
+                     CredentialsProviderUtil.spnegoNameType("HTTP/os.host@REALM"));
     }
 
     @Test

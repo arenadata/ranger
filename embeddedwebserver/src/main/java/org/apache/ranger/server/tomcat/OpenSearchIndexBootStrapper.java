@@ -60,6 +60,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private static final String CONFIG_AUTH_TYPE  = CONFIG_PREFIX + ".authentication.type";
     private static final String CONFIG_KRB_PRINCIPAL = CONFIG_PREFIX + ".kerberos.principal";
     private static final String CONFIG_KRB_KEYTAB    = CONFIG_PREFIX + ".kerberos.keytab";
+    private static final String CONFIG_KRB_STRIP_PORT   = CONFIG_PREFIX + ".kerberos.strip.port";
+    private static final String CONFIG_KRB_USE_CANONICAL = CONFIG_PREFIX + ".kerberos.use.canonical.hostname";
+    private static final String CONFIG_KRB_SPN          = CONFIG_PREFIX + ".kerberos.spn";
 
     private static final String AUTH_TYPE_KERBEROS = "kerberos";
 
@@ -84,6 +87,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private String  authType;
     private String  kerberosPrincipal;
     private String  kerberosKeytab;
+    private boolean kerberosStripPort           = true;
+    private boolean kerberosUseCanonicalHostname = true;
+    private String  kerberosSpn;
     private int     port;
     private volatile int  noOfShards;
     private volatile int  noOfReplicas;
@@ -180,6 +186,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
         authType          = EmbeddedServerUtil.getConfig(CONFIG_AUTH_TYPE, "");
         kerberosPrincipal = EmbeddedServerUtil.getConfig(CONFIG_KRB_PRINCIPAL, "");
         kerberosKeytab    = EmbeddedServerUtil.getConfig(CONFIG_KRB_KEYTAB, "");
+        kerberosStripPort            = Boolean.parseBoolean(EmbeddedServerUtil.getConfig(CONFIG_KRB_STRIP_PORT, "true"));
+        kerberosUseCanonicalHostname = Boolean.parseBoolean(EmbeddedServerUtil.getConfig(CONFIG_KRB_USE_CANONICAL, "true"));
+        kerberosSpn                  = EmbeddedServerUtil.getConfig(CONFIG_KRB_SPN, "");
     }
 
     private void connect() {
@@ -249,9 +258,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
             }
 
             credentialsProvider = org.apache.ranger.authorization.credutils.CredentialsProviderUtil.getKerberosCredentials(principal, keytabPath);
-            authRegistry = org.apache.http.config.RegistryBuilder.<org.apache.http.auth.AuthSchemeProvider>create()
-                    .register(org.apache.http.client.config.AuthSchemes.SPNEGO, new org.apache.http.impl.auth.SPNegoSchemeFactory())
-                    .build();
+            authRegistry = org.apache.ranger.authorization.credutils.CredentialsProviderUtil.createSpnegoAuthSchemeRegistry(
+                    kerberosStripPort, kerberosUseCanonicalHostname,
+                    org.apache.ranger.audit.destination.OpenSearchAuditDestination.isConfigured(kerberosSpn) ? kerberosSpn.trim() : null);
 
             LOG.info("Using Kerberos/SPNEGO authentication for OpenSearch bootstrap (principal: " + principal + ")");
         } else if ("basic".equals(resolvedAuthType)) {

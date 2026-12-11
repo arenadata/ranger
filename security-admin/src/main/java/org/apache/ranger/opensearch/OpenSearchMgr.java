@@ -25,10 +25,7 @@ import org.apache.http.auth.AuthSchemeProvider;
 import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
-import org.apache.http.client.config.AuthSchemes;
 import org.apache.http.config.Lookup;
-import org.apache.http.config.RegistryBuilder;
-import org.apache.http.impl.auth.SPNegoSchemeFactory;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.ranger.audit.destination.OpenSearchAuditDestination;
 import org.apache.ranger.authorization.credutils.CredentialsProviderUtil;
@@ -65,6 +62,9 @@ public class OpenSearchMgr {
     private static final String CONFIG_AUTH_TYPE           = OpenSearchAuditDestination.CONFIG_AUTH_TYPE;
     private static final String CONFIG_KERBEROS_PRINCIPAL  = OpenSearchAuditDestination.CONFIG_KERBEROS_PRINCIPAL;
     private static final String CONFIG_KERBEROS_KEYTAB     = OpenSearchAuditDestination.CONFIG_KERBEROS_KEYTAB;
+    private static final String CONFIG_KERBEROS_STRIP_PORT = OpenSearchAuditDestination.CONFIG_KERBEROS_STRIP_PORT;
+    private static final String CONFIG_KERBEROS_USE_CANONICAL = OpenSearchAuditDestination.CONFIG_KERBEROS_USE_CANONICAL;
+    private static final String CONFIG_KERBEROS_SPN        = OpenSearchAuditDestination.CONFIG_KERBEROS_SPN;
 
     private volatile RestClient client;
     private Subject             subject;
@@ -73,6 +73,7 @@ public class OpenSearchMgr {
     private String              index;
     private String              loginPrincipal;
     private String              loginKeytab;
+    private KerberosCredentialsProvider kerberosProvider;
 
     public RestClient getClient() {
         RestClient me = client;
@@ -81,13 +82,17 @@ public class OpenSearchMgr {
             KerberosTicket ticket = CredentialsProviderUtil.getTGT(subject);
 
             try {
-                if (new Date().getTime() > ticket.getEndTime().getTime()) {
-                    client                                     = null;
-                    CredentialsProviderUtil.ticketExpireTime80 = 0;
+                if (ticket != null && new Date().getTime() > ticket.getEndTime().getTime()) {
+                    // expired beyond refresh: the whole client is rebuilt on a fresh login
+                    client = null;
 
                     me = connect();
-                } else if (CredentialsProviderUtil.ticketWillExpire(ticket)) {
+                } else if (CredentialsProviderUtil.ticketDue(subject, System.currentTimeMillis())) {
+                    // at or past the renewal window: re-login and install the fresh
+                    // credential into the SAME provider the client already holds
                     subject = CredentialsProviderUtil.login(loginPrincipal, loginKeytab);
+
+                    CredentialsProviderUtil.installCredential(subject, loginPrincipal, kerberosProvider);
                 }
             } catch (PrivilegedActionException e) {
                 LOG.error("PrivilegedActionException:", e);
@@ -128,6 +133,9 @@ public class OpenSearchMgr {
                     String authType          = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_AUTH_TYPE, "");
                     String kerberosPrincipal = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_KERBEROS_PRINCIPAL, "");
                     String kerberosKeytab    = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_KERBEROS_KEYTAB, "");
+                    boolean kerberosStripPort            = PropertiesUtil.getBooleanProperty(CONFIG_PREFIX + "." + CONFIG_KERBEROS_STRIP_PORT, true);
+                    boolean kerberosUseCanonicalHostname = PropertiesUtil.getBooleanProperty(CONFIG_PREFIX + "." + CONFIG_KERBEROS_USE_CANONICAL, true);
+                    String  kerberosSpn                  = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_KERBEROS_SPN, "");
 
                     int port = Integer.parseInt(PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PORT, "9200"));
 
@@ -148,17 +156,29 @@ public class OpenSearchMgr {
                     }
 
                     try {
-                        if (OpenSearchAuditDestination.AUTH_TYPE_KERBEROS.equals(OpenSearchAuditDestination.resolveAuthType(authType, user, password))) {
-                            loginPrincipal = OpenSearchAuditDestination.isConfigured(kerberosPrincipal) ? kerberosPrincipal : user;
-                            loginKeytab    = OpenSearchAuditDestination.isConfigured(kerberosKeytab) ? kerberosKeytab : password;
-                            subject        = CredentialsProviderUtil.login(loginPrincipal, loginKeytab);
-                        }
-
                         SSLContext sslContext = AuditSSLContextFactory.getSSLContext(PropertiesUtil::getProperty);
 
-                        RestClientBuilder builder = buildRestClientBuilder(urls, protocol, user, password, port, authType, kerberosPrincipal, kerberosKeytab, sslContext);
+                        String resolvedAuthType = OpenSearchAuditDestination.resolveEffectiveAuthType(authType, user, password, kerberosPrincipal, kerberosKeytab);
+                        CredentialsProvider credentialsProvider = null;
+                        Lookup<AuthSchemeProvider> authRegistry = null;
 
-                        client = builder.build();
+                        if (OpenSearchAuditDestination.AUTH_TYPE_KERBEROS.equals(resolvedAuthType)) {
+                            loginPrincipal   = OpenSearchAuditDestination.isConfigured(kerberosPrincipal) ? kerberosPrincipal : user;
+                            loginKeytab      = OpenSearchAuditDestination.isConfigured(kerberosKeytab) ? kerberosKeytab : password;
+                            subject          = CredentialsProviderUtil.login(loginPrincipal, loginKeytab);
+                            kerberosProvider = CredentialsProviderUtil.buildProvider(subject, loginPrincipal);
+                            credentialsProvider = kerberosProvider;
+                            authRegistry = CredentialsProviderUtil.createSpnegoAuthSchemeRegistry(kerberosStripPort, kerberosUseCanonicalHostname,
+                                    OpenSearchAuditDestination.isConfigured(kerberosSpn) ? kerberosSpn.trim() : null);
+                        } else if (OpenSearchAuditDestination.AUTH_TYPE_BASIC.equals(resolvedAuthType)) {
+                            CredentialsProvider basic = new BasicCredentialsProvider();
+
+                            basic.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
+
+                            credentialsProvider = basic;
+                        }
+
+                        client = buildRestClientBuilder(urls, protocol, port, sslContext, credentialsProvider, authRegistry).build();
                         me     = client;
                     } catch (Throwable t) {
                         LOG.error("Cannot connect to OpenSearch: {}", parameterString, t);
@@ -183,14 +203,14 @@ public class OpenSearchMgr {
 
         RestClientBuilder builder = RestClient.builder(hosts);
 
-        String resolvedAuthType = OpenSearchAuditDestination.resolveAuthType(authType, user, password);
+        String resolvedAuthType = OpenSearchAuditDestination.resolveEffectiveAuthType(authType, user, password, kerberosPrincipal, kerberosKeytab);
 
         if (OpenSearchAuditDestination.AUTH_TYPE_KERBEROS.equals(resolvedAuthType)) {
             String principal = OpenSearchAuditDestination.isConfigured(kerberosPrincipal) ? kerberosPrincipal : user;
             String keytab    = OpenSearchAuditDestination.isConfigured(kerberosKeytab) ? kerberosKeytab : password;
 
             KerberosCredentialsProvider credentialsProvider = CredentialsProviderUtil.getKerberosCredentials(principal, keytab);
-            Lookup<AuthSchemeProvider> authRegistry = RegistryBuilder.<AuthSchemeProvider>create().register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory()).build();
+            Lookup<AuthSchemeProvider> authRegistry = CredentialsProviderUtil.createSpnegoAuthSchemeRegistry();
 
             builder.setHttpClientConfigCallback(httpClientBuilder -> {
                 if (sslContext != null) {
@@ -220,6 +240,34 @@ public class OpenSearchMgr {
                 return httpClientBuilder;
             });
         }
+
+        return builder;
+    }
+
+    private static RestClientBuilder buildRestClientBuilder(String urls, String protocol, int port, SSLContext sslContext,
+                                                            CredentialsProvider credentialsProvider, Lookup<AuthSchemeProvider> authRegistry) {
+        HttpHost[] hosts = Arrays.stream(urls.split(",")).map(String::trim).filter(h -> !h.isEmpty()).map(h -> new HttpHost(h, port, protocol)).toArray(HttpHost[]::new);
+
+        RestClientBuilder builder = RestClient.builder(hosts);
+
+        final CredentialsProvider providerFinal    = credentialsProvider;
+        final Lookup<AuthSchemeProvider> registryFinal = authRegistry;
+
+        builder.setHttpClientConfigCallback(httpClientBuilder -> {
+            if (sslContext != null) {
+                httpClientBuilder.setSSLContext(sslContext);
+            }
+
+            if (providerFinal != null) {
+                httpClientBuilder.setDefaultCredentialsProvider(providerFinal);
+
+                if (registryFinal != null) {
+                    httpClientBuilder.setDefaultAuthSchemeRegistry(registryFinal);
+                }
+            }
+
+            return httpClientBuilder;
+        });
 
         return builder;
     }
