@@ -2246,17 +2246,28 @@ public class TestUserMgr {
 	}
 
 	@Test
-	public void testIsUserNotActive_returnsTrueForDisabledLocalAccount() {
+	public void testIsUserNotActive_returnsTrueForAllNonActiveLocalStatuses() {
 		XXPortalUserDao userDao = Mockito.mock(XXPortalUserDao.class);
 
 		XXPortalUser user = new XXPortalUser();
 		user.setLoginId(userLoginID);
-		user.setStatus(RangerCommonEnums.ACT_STATUS_DISABLED);
 
 		Mockito.when(daoManager.getXXPortalUser()).thenReturn(userDao);
 		Mockito.when(userDao.findByLoginId(userLoginID)).thenReturn(user);
 
-		Assert.assertTrue(userMgr.isUserNotActive(userLoginID));
+		int[] nonActiveStatuses = {
+				RangerCommonEnums.ACT_STATUS_DISABLED,
+				RangerCommonEnums.ACT_STATUS_PENDING_APPROVAL,
+				RangerCommonEnums.ACT_STATUS_PENDING_ACTIVATION,
+				RangerCommonEnums.ACT_STATUS_REJECTED,
+				RangerCommonEnums.ACT_STATUS_DEACTIVATED,
+				RangerCommonEnums.ACT_STATUS_PRE_REGISTRATION,
+				RangerCommonEnums.ACT_STATUS_NO_LOGIN
+		};
+		for (int status : nonActiveStatuses) {
+			user.setStatus(status);
+			Assert.assertTrue("Local account status " + status, userMgr.isUserNotActive(userLoginID));
+		}
 	}
 
 	@Test

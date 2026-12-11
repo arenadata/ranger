@@ -21,16 +21,22 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.apache.ranger.biz.SessionMgr;
 import org.apache.ranger.biz.UserMgr;
 import org.apache.ranger.common.PropertiesUtil;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
+import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -38,7 +44,9 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.ldap.authentication.LdapAuthenticationProvider;
 import org.springframework.security.ldap.authentication.LdapAuthenticator;
+import org.springframework.security.ldap.authentication.ad.ActiveDirectoryLdapAuthenticationProvider;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 
 public class TestRangerAuthenticationProvider {
@@ -47,8 +55,15 @@ public class TestRangerAuthenticationProvider {
     private SessionMgr                   sessionMgr;
     private JdbcUserDetailsManager       userDetailsManager;
 
+    private final Authentication externalResult = new UsernamePasswordAuthenticationToken(
+            "authenticated-name", "pw", Collections.singletonList(new SimpleGrantedAuthority("ROLE_USER")));
+    private Map<String, String> savedProperties;
+
     @Before
     public void setUp() throws Exception {
+        savedProperties = new HashMap<>(PropertiesUtil.getPropertiesMap());
+        PropertiesUtil.getPropertiesMap().clear();
+
         provider           = new RangerAuthenticationProvider();
         userMgr            = Mockito.mock(UserMgr.class);
         sessionMgr         = Mockito.mock(SessionMgr.class);
@@ -57,8 +72,12 @@ public class TestRangerAuthenticationProvider {
         provider.userMgr    = userMgr;
         provider.sessionMgr = sessionMgr;
         setPrivateField(provider, "userDetailsService", userDetailsManager);
+    }
 
+    @After
+    public void restoreProperties() {
         PropertiesUtil.getPropertiesMap().clear();
+        PropertiesUtil.getPropertiesMap().putAll(savedProperties);
     }
 
     @Test
@@ -301,22 +320,115 @@ public class TestRangerAuthenticationProvider {
     }
 
     @Test
-    public void authenticate_activeDirectory_rejectsDisabledLocalAccount_evenWithValidDirectoryCredentials() {
-        String username = "gina";
-        RangerAuthenticationProvider adProvider = new RangerAuthenticationProvider() {
-            @Override
-            public Authentication getADAuthentication(Authentication authentication) {
-                List<GrantedAuthority> auths = Collections.singletonList(new SimpleGrantedAuthority("ROLE_USER"));
-                return new UsernamePasswordAuthenticationToken(new User(username, "pw", auths), "pw", auths);
-            }
-        };
-        adProvider.userMgr    = userMgr;
-        adProvider.sessionMgr = sessionMgr;
-        adProvider.setRangerAuthenticationMethod("ACTIVE_DIRECTORY");
-        Mockito.when(userMgr.isUserNotActive(username)).thenReturn(true);
-        UsernamePasswordAuthenticationToken input = new UsernamePasswordAuthenticationToken(username, "pw");
-        DisabledException thrown = Assert.assertThrows(DisabledException.class, () -> adProvider.authenticate(input));
-        Assert.assertNotNull(thrown);
+    public void ldapPrimaryChecksLocalAccountStatus() {
+        PropertiesUtil.getPropertiesMap().put("ranger.ldap.url", "ldap://localhost");
+        try (MockedConstruction<LdapAuthenticationProvider> ldap = mockSuccessfulDirectory(LdapAuthenticationProvider.class)) {
+            assertLocalAccountStatus("LDAP");
+            assertDirectoryAttempts(ldap, 2);
+        }
+    }
+
+    @Test
+    public void ldapFallbackChecksLocalAccountStatus() {
+        PropertiesUtil.getPropertiesMap().put("ranger.ldap.url", "ldap://localhost");
+        try (MockedConstruction<LdapAuthenticationProvider> ldap = Mockito.mockConstruction(
+                LdapAuthenticationProvider.class, (mock, context) -> {
+                    // With no group search configured, only the fallback supplies an authorities populator.
+                    if (context.arguments().size() == 1) {
+                        Mockito.when(mock.authenticate(Mockito.any())).thenThrow(new BadCredentialsException("Primary failed"));
+                    } else {
+                        Mockito.when(mock.authenticate(Mockito.any())).thenReturn(externalResult);
+                    }
+                })) {
+            assertLocalAccountStatus("LDAP");
+            assertDirectoryAttempts(ldap, 4);
+        }
+    }
+
+    @Test
+    public void adBindChecksLocalAccountStatus() {
+        PropertiesUtil.getPropertiesMap().put("ranger.ldap.ad.url", "ldap://localhost");
+        try (MockedConstruction<LdapAuthenticationProvider> bind = mockSuccessfulDirectory(LdapAuthenticationProvider.class);
+             MockedConstruction<ActiveDirectoryLdapAuthenticationProvider> fallback =
+                     Mockito.mockConstruction(ActiveDirectoryLdapAuthenticationProvider.class)) {
+            assertLocalAccountStatus("ACTIVE_DIRECTORY");
+            assertDirectoryAttempts(bind, 2);
+            Assert.assertTrue(fallback.constructed().isEmpty());
+        }
+    }
+
+    @Test
+    public void adFallbackChecksLocalAccountStatus() {
+        PropertiesUtil.getPropertiesMap().put("ranger.ldap.ad.url", "ldap://localhost");
+        try (MockedConstruction<LdapAuthenticationProvider> bind = Mockito.mockConstruction(
+                LdapAuthenticationProvider.class, (mock, context) -> Mockito.when(mock.authenticate(Mockito.any()))
+                        .thenThrow(new BadCredentialsException("Primary failed")));
+             MockedConstruction<ActiveDirectoryLdapAuthenticationProvider> fallback =
+                     mockSuccessfulDirectory(ActiveDirectoryLdapAuthenticationProvider.class)) {
+            assertLocalAccountStatus("ACTIVE_DIRECTORY");
+            assertDirectoryAttempts(bind, 2);
+            assertDirectoryAttempts(fallback, 2);
+        }
+    }
+
+    private <T extends AuthenticationProvider> MockedConstruction<T> mockSuccessfulDirectory(Class<T> type) {
+        return Mockito.mockConstruction(type, (mock, context) ->
+                Mockito.when(mock.authenticate(Mockito.any())).thenReturn(externalResult));
+    }
+
+    private static void assertDirectoryAttempts(MockedConstruction<? extends AuthenticationProvider> mocks, int count) {
+        Assert.assertEquals(count, mocks.constructed().size());
+        for (AuthenticationProvider directory : mocks.constructed()) {
+            Mockito.verify(directory).authenticate(Mockito.any());
+        }
+    }
+
+    @Test
+    public void unixChecksLocalAccountStatus() {
+        provider = Mockito.spy(provider);
+        Mockito.doReturn(externalResult).when(provider).getUnixAuthentication(Mockito.any());
+
+        assertLocalAccountStatus("UNIX");
+
+        Mockito.verify(provider, Mockito.never()).getPamAuthentication(Mockito.any());
+    }
+
+    @Test
+    public void unixConfiguredForPamChecksLocalAccountStatus() {
+        PropertiesUtil.getPropertiesMap().put("ranger.pam.authentication.enabled", "true");
+        assertPamChecksLocalAccountStatus("UNIX");
+    }
+
+    @Test
+    public void explicitPamChecksLocalAccountStatus() {
+        assertPamChecksLocalAccountStatus("PAM");
+    }
+
+    private void assertPamChecksLocalAccountStatus(String method) {
+        provider = Mockito.spy(provider);
+        Mockito.doReturn(externalResult).when(provider).getPamAuthentication(Mockito.any());
+
+        assertLocalAccountStatus(method);
+
+        Mockito.verify(provider, Mockito.never()).getUnixAuthentication(Mockito.any());
+    }
+
+    private void assertLocalAccountStatus(String method) {
+        provider.setRangerAuthenticationMethod(method);
+        String login = externalResult.getName();
+        Mockito.when(userMgr.isUserNotActive(login)).thenReturn(false);
+
+        Authentication enabled = provider.authenticate(new UsernamePasswordAuthenticationToken("submitted-name", "pw"));
+        Assert.assertTrue(enabled.isAuthenticated());
+        Assert.assertEquals(login, enabled.getName());
+        Mockito.verify(userMgr).isUserNotActive(login);
+
+        Mockito.when(userMgr.isUserNotActive(login)).thenReturn(true);
+        Assert.assertThrows(DisabledException.class, () ->
+                provider.authenticate(new UsernamePasswordAuthenticationToken("submitted-name", "pw")));
+
+        Mockito.verify(userMgr, Mockito.times(2)).isUserNotActive(login);
+        Mockito.verifyNoInteractions(sessionMgr, userDetailsManager);
     }
 
     private static void setPrivateField(Object target, String fieldName, Object value) throws Exception {
