@@ -79,7 +79,8 @@ public final class RangerRequestScriptEvaluator {
 			SCRIPT_VAR_URNAMES + "=" + SCRIPT_VAR_REQ + "." + SCRIPT_FIELD_USER_ROLES + ";" +
 			SCRIPT_VAR_TAG + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG + ";" +
 			SCRIPT_VAR_TAGS + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAGS + ";" +
-			SCRIPT_VAR_TAGNAMES + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG_NAMES + ";";
+			SCRIPT_VAR_TAGNAMES + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG_NAMES + ";" +
+			SCRIPT_DEFINE_OWNER_USER;
 	private static final Pattern JSON_VAR_NAMES_PATTERN   = Pattern.compile(getJsonVarNamesPattern());
 	private static final Pattern USER_ATTRIBUTES_PATTERN  = Pattern.compile(getUserAttributesPattern());
 	private static final Pattern GROUP_ATTRIBUTES_PATTERN = Pattern.compile(getGroupAttributesPattern());
@@ -94,6 +95,8 @@ public final class RangerRequestScriptEvaluator {
 	private final ScriptEngine                     scriptEngine;
 	private final Bindings                         bindings;
 	private       boolean                          initDone   = false;
+	private       boolean                          ownerUserRead = false;
+	private       String                           ownerUser;
 	private       Map<String, String>              userAttrs  = Collections.emptyMap();
 	private       Map<String, Map<String, String>> groupAttrs = Collections.emptyMap();
 	private       Map<String, Map<String, Object>> tags       = Collections.emptyMap();
@@ -312,8 +315,6 @@ public final class RangerRequestScriptEvaluator {
 		if (accessRequest.getResource() != null) {
 			Map<String, Object> resource = new HashMap<>(accessRequest.getResource().getAsMap());
 
-			resource.put(SCRIPT_FIELD__OWNER_USER, accessRequest.getResource().getOwnerUser());
-
 			request.put(SCRIPT_FIELD_RESOURCE, resource);
 		}
 
@@ -391,7 +392,7 @@ public final class RangerRequestScriptEvaluator {
 		String ret = null;
 
 		if (StringUtils.isNotBlank(attributeName)) {
-			Object val = getRequestContext().get(attributeName);
+			Object val = RangerAccessRequestUtil.resolveContextValue(getRequestContext().get(attributeName));
 
 			if(val != null) {
 				ret = val.toString();
@@ -406,6 +407,15 @@ public final class RangerRequestScriptEvaluator {
 	public boolean isAccessTypeDelegatedAdmin() { return accessRequest.isAccessTypeDelegatedAdmin(); }
 
 	public String getUser() { return accessRequest.getUser(); }
+
+	public String getResourceOwnerUser() {
+		if (!ownerUserRead) {
+			ownerUser     = accessRequest.getResource() != null ? accessRequest.getResource().getOwnerUser() : null;
+			ownerUserRead = true;
+		}
+
+		return ownerUser;
+	}
 
 	public Set<String> getUserGroups() { return accessRequest.getUserGroups(); }
 
