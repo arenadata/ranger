@@ -40,6 +40,8 @@ public class RangerHiveResource extends RangerAccessResourceImpl {
 
 	private HiveObjectType objectType = null;
 	private final RangerAccessResource ownerSource;
+	private boolean ownerSourceRead = false;
+	private String ownerSourceOwner;
 
 	//FirstLevelResource => Database or URL or Hive Service or Global
 	//SecondLevelResource => Table or UDF
@@ -134,7 +136,16 @@ public class RangerHiveResource extends RangerAccessResourceImpl {
 	public String getOwnerUser() {
 		String ownerUser = super.getOwnerUser();
 
-		return ownerUser != null || ownerSource == null ? ownerUser : ownerSource.getOwnerUser();
+		if (ownerUser != null || ownerSource == null) {
+			return ownerUser;
+		}
+
+		if (!ownerSourceRead) {
+			ownerSourceOwner = ownerSource.getOwnerUser();
+			ownerSourceRead  = true;
+		}
+
+		return ownerSourceOwner;
 	}
 
 	public HiveObjectType getObjectType() {

@@ -67,7 +67,7 @@ public class RangerDefaultPolicyItemEvaluatorTest {
 	}
 
 	/**
-	 * The JSON context of a script that reads only the user is built without the resource owner.
+	 * The owner in the JSON context of a script is looked up only when the script reads it.
 	 */
 	@Test
 	public void testOwnerIsNotReadForUserScriptCondition() {
@@ -84,6 +84,20 @@ public class RangerDefaultPolicyItemEvaluatorTest {
 
 		assertTrue(evaluator.isMatch(createRequest(new CountingOwnerResource("bob"), "alice")));
 		assertFalse(evaluator.isMatch(createRequest(new CountingOwnerResource("carol"), "alice")));
+	}
+
+	@Test
+	public void testOwnerIsReadForComputedOwnerFieldName() {
+		assertTrue(createEvaluator("alice", "RES['_owner' + 'User'] == 'bob'").isMatch(createRequest(new CountingOwnerResource("bob"), "alice")));
+		assertTrue(createEvaluator("alice", "J(RES).indexOf('bob') >= 0").isMatch(createRequest(new CountingOwnerResource("bob"), "alice")));
+	}
+
+	@Test
+	public void testOwnerIsLookedUpOncePerScript() {
+		CountingOwnerResource resource = new CountingOwnerResource("bob");
+
+		assertTrue(createEvaluator("alice", "RES._ownerUser == 'bob' && RES._ownerUser != 'carol'").isMatch(createRequest(resource, "alice")));
+		assertEquals(1, resource.ownerReads);
 	}
 
 	/**

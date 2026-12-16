@@ -105,7 +105,7 @@ public class RangerScriptConditionEvaluator extends RangerAbstractConditionEvalu
 					enableJsonCtx = RangerRequestScriptEvaluator.needsJsonCtxEnabled(script);
 				}
 
-				RangerRequestScriptEvaluator evaluator = new RangerRequestScriptEvaluator(request, scriptEngine, enableJsonCtx, RangerRequestScriptEvaluator.hasOwnerReference(script));
+				RangerRequestScriptEvaluator evaluator = new RangerRequestScriptEvaluator(request, scriptEngine, enableJsonCtx);
 
 				evaluator.evaluateConditionScript(script);
 

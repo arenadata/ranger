@@ -79,11 +79,11 @@ public final class RangerRequestScriptEvaluator {
 			SCRIPT_VAR_URNAMES + "=" + SCRIPT_VAR_REQ + "." + SCRIPT_FIELD_USER_ROLES + ";" +
 			SCRIPT_VAR_TAG + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG + ";" +
 			SCRIPT_VAR_TAGS + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAGS + ";" +
-			SCRIPT_VAR_TAGNAMES + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG_NAMES + ";";
+			SCRIPT_VAR_TAGNAMES + "=" + SCRIPT_VAR__CTX + "." + SCRIPT_FIELD_TAG_NAMES + ";" +
+			SCRIPT_DEFINE_OWNER_USER;
 	private static final Pattern JSON_VAR_NAMES_PATTERN   = Pattern.compile(getJsonVarNamesPattern());
 	private static final Pattern USER_ATTRIBUTES_PATTERN  = Pattern.compile(getUserAttributesPattern());
 	private static final Pattern GROUP_ATTRIBUTES_PATTERN = Pattern.compile(getGroupAttributesPattern());
-	private static final Pattern OWNER_USER_PATTERN       = Pattern.compile("\\b" + SCRIPT_FIELD__OWNER_USER + "\\b");
 	private static final String  STR_QUOTE  = "'";
 	private static final String  STR_COMMA  = ",";
 
@@ -94,8 +94,9 @@ public final class RangerRequestScriptEvaluator {
 	private final RangerAccessRequest              accessRequest;
 	private final ScriptEngine                     scriptEngine;
 	private final Bindings                         bindings;
-	private final boolean                          includeOwnerInJsonCtx;
 	private       boolean                          initDone   = false;
+	private       boolean                          ownerUserRead = false;
+	private       String                           ownerUser;
 	private       Map<String, String>              userAttrs  = Collections.emptyMap();
 	private       Map<String, Map<String, String>> groupAttrs = Collections.emptyMap();
 	private       Map<String, Map<String, Object>> tags       = Collections.emptyMap();
@@ -144,13 +145,6 @@ public final class RangerRequestScriptEvaluator {
 		}
 
 		return ret;
-	}
-
-	/**
-	 * Returns true if the script refers to the resource owner of the JSON context.
-	 */
-	public static boolean hasOwnerReference(String script) {
-		return script != null && OWNER_USER_PATTERN.matcher(script).find();
 	}
 
 	public static boolean hasUserAttributeReference(String script) {
@@ -206,18 +200,9 @@ public final class RangerRequestScriptEvaluator {
 	}
 
 	public RangerRequestScriptEvaluator(RangerAccessRequest accessRequest, ScriptEngine scriptEngine, boolean enableJsonCtx) {
-		this(accessRequest, scriptEngine, enableJsonCtx, true);
-	}
-
-	/**
-	 * @param includeOwnerInJsonCtx whether the JSON context has the resource owner: some plugins look the owner up with a
-	 *                              remote call, so it is left out for the scripts that do not refer to it
-	 */
-	public RangerRequestScriptEvaluator(RangerAccessRequest accessRequest, ScriptEngine scriptEngine, boolean enableJsonCtx, boolean includeOwnerInJsonCtx) {
-		this.accessRequest         = accessRequest.getReadOnlyCopy();
-		this.scriptEngine          = scriptEngine;
-		this.bindings              = scriptEngine.createBindings();
-		this.includeOwnerInJsonCtx = includeOwnerInJsonCtx;
+		this.accessRequest = accessRequest.getReadOnlyCopy();
+		this.scriptEngine  = scriptEngine;
+		this.bindings      = scriptEngine.createBindings();
 
 		RangerTagForEval    currentTag = this.getCurrentTag();
 		Map<String, String> tagAttribs = currentTag != null ? currentTag.getAttributes() : Collections.emptyMap();
@@ -330,10 +315,6 @@ public final class RangerRequestScriptEvaluator {
 		if (accessRequest.getResource() != null) {
 			Map<String, Object> resource = new HashMap<>(accessRequest.getResource().getAsMap());
 
-			if (includeOwnerInJsonCtx) {
-				resource.put(SCRIPT_FIELD__OWNER_USER, accessRequest.getResource().getOwnerUser());
-			}
-
 			request.put(SCRIPT_FIELD_RESOURCE, resource);
 		}
 
@@ -426,6 +407,15 @@ public final class RangerRequestScriptEvaluator {
 	public boolean isAccessTypeDelegatedAdmin() { return accessRequest.isAccessTypeDelegatedAdmin(); }
 
 	public String getUser() { return accessRequest.getUser(); }
+
+	public String getResourceOwnerUser() {
+		if (!ownerUserRead) {
+			ownerUser     = accessRequest.getResource() != null ? accessRequest.getResource().getOwnerUser() : null;
+			ownerUserRead = true;
+		}
+
+		return ownerUser;
+	}
 
 	public Set<String> getUserGroups() { return accessRequest.getUserGroups(); }
 
