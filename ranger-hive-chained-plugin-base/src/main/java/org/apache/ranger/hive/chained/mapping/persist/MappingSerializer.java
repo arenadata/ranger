@@ -25,5 +25,11 @@ import org.apache.ranger.hive.chained.mapping.HiveEntity;
 public interface MappingSerializer {
     String serialize(String path, HiveEntity entity);
 
-    void deserialize(String value, Map<String, HiveEntity> accumulator);
+    /**
+     * Adds the mapping of the value to the accumulator.
+     *
+     * @return false if the value was written before a field of the current format, such as the owner: the mappings are
+     * then to be fetched again
+     */
+    boolean deserialize(String value, Map<String, HiveEntity> accumulator);
 }

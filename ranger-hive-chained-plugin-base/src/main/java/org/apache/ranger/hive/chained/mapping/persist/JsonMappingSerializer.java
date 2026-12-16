@@ -22,6 +22,7 @@ package org.apache.ranger.hive.chained.mapping.persist;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
 import lombok.Getter;
@@ -29,32 +30,44 @@ import org.apache.ranger.authorization.hive.authorizer.HiveObjectType;
 import org.apache.ranger.hive.chained.mapping.HiveEntity;
 
 public class JsonMappingSerializer implements MappingSerializer {
+    private static final String OWNER = "owner";
+
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Override
     public String serialize(String path, HiveEntity entity) {
         try {
-            return mapper.writeValueAsString(new Mapping(path, entity.fullName(), entity.getType()));
+            return mapper.writeValueAsString(new Mapping(path, entity.fullName(), entity.getType(), entity.getOwner()));
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Error serializing mapping", e);
         }
     }
 
     @Override
-    public void deserialize(String value, Map<String, HiveEntity> accumulator) {
+    public boolean deserialize(String value, Map<String, HiveEntity> accumulator) {
         try {
-            Mapping mapping = mapper.readValue(value, Mapping.class);
-            accumulator.put(mapping.path, new HiveEntity(mapping.name, mapping.type));
+            JsonNode node = mapper.readTree(value);
+            if (!node.has(OWNER)) {
+                return false;
+            }
+
+            Mapping mapping = mapper.treeToValue(node, Mapping.class);
+            accumulator.put(mapping.path, new HiveEntity(mapping.name, mapping.type, mapping.owner));
+            return true;
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Error deserializing mapping", e);
         }
     }
 
+    /**
+     * The owner is written even if unknown: a mapping without it was written before the owners.
+     */
     @Getter
     private static class Mapping {
         private final String path;
         private final String name;
         private final HiveObjectType type;
+        private final String owner;
 
         @JsonCreator
         public Mapping(
@@ -63,10 +76,13 @@ public class JsonMappingSerializer implements MappingSerializer {
             @JsonProperty(value = "name")
             String name,
             @JsonProperty(value = "type")
-            HiveObjectType type) {
+            HiveObjectType type,
+            @JsonProperty(value = OWNER)
+            String owner) {
             this.path = path;
             this.name = name;
             this.type = type;
+            this.owner = owner;
         }
     }
 
