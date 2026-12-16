@@ -23,7 +23,6 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executors;
-import java.util.concurrent.locks.LockSupport;
 import javax.sql.DataSource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
@@ -62,9 +61,10 @@ public class HiveResourceMappingManager {
              ResourceDiffHandler resourceDiffHandler = buildEventHandler(config, dataSource)) {
             resourceDiffHandler.start(config.isFullMetastoreSync());
         } catch (HiveStartUpException exception) {
-            log.warn("Failed to start event fetching from HMS", exception);
-            // todo add dynamic Hive config loading mechanism instead of parking
-            LockSupport.park();
+            log.error("Failed to start event fetching from HMS", exception);
+            // Exit instead of retrying in-process: the supervisor (k8s restartPolicy /
+            // systemd Restart=on-failure) restarts us, and HMS config is re-read on every start.
+            System.exit(1);
         } catch (Exception exception) {
             log.error("Error handling events from HMS", exception);
             System.exit(1);

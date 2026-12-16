@@ -2244,4 +2244,48 @@ public class TestUserMgr {
 		thrown.expect(WebApplicationException.class);
 		userMgr.updateUserWithPass(userProfile);
 	}
+
+	@Test
+	public void testIsUserNotActive_returnsTrueForDisabledLocalAccount() {
+		XXPortalUserDao userDao = Mockito.mock(XXPortalUserDao.class);
+
+		XXPortalUser user = new XXPortalUser();
+		user.setLoginId(userLoginID);
+		user.setStatus(RangerCommonEnums.ACT_STATUS_DISABLED);
+
+		Mockito.when(daoManager.getXXPortalUser()).thenReturn(userDao);
+		Mockito.when(userDao.findByLoginId(userLoginID)).thenReturn(user);
+
+		Assert.assertTrue(userMgr.isUserNotActive(userLoginID));
+	}
+
+	@Test
+	public void testIsUserNotActive_returnsFalseForEnabledLocalAccount() {
+		XXPortalUserDao userDao = Mockito.mock(XXPortalUserDao.class);
+
+		XXPortalUser user = new XXPortalUser();
+		user.setLoginId(userLoginID);
+		user.setStatus(RangerCommonEnums.ACT_STATUS_ACTIVE);
+
+		Mockito.when(daoManager.getXXPortalUser()).thenReturn(userDao);
+		Mockito.when(userDao.findByLoginId(userLoginID)).thenReturn(user);
+
+		Assert.assertFalse(userMgr.isUserNotActive(userLoginID));
+	}
+
+	@Test
+	public void testIsUserNotActive_returnsFalseWhenNoLocalAccountExists() {
+		XXPortalUserDao userDao = Mockito.mock(XXPortalUserDao.class);
+
+		Mockito.when(daoManager.getXXPortalUser()).thenReturn(userDao);
+		Mockito.when(userDao.findByLoginId(userLoginID)).thenReturn(null);
+
+		Assert.assertFalse(userMgr.isUserNotActive(userLoginID));
+	}
+
+	@Test
+	public void testIsUserNotActive_returnsFalseForBlankLoginId() {
+		Assert.assertFalse(userMgr.isUserNotActive(""));
+		Assert.assertFalse(userMgr.isUserNotActive(null));
+	}
 }
