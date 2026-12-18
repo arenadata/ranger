@@ -31,6 +31,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -59,6 +60,22 @@ public class TestRangerAuthenticationProvider {
         setPrivateField(provider, "userDetailsService", userDetailsManager);
 
         PropertiesUtil.getPropertiesMap().clear();
+    }
+
+    @Test(expected = BadCredentialsException.class)
+    public void rejectEmptyPasswordForNamedBind() {
+        RangerAuthenticationProvider.validateBindCredentials("cn=reader", "");
+    }
+
+    @Test(expected = BadCredentialsException.class)
+    public void rejectMissingPasswordForNamedBind() {
+        RangerAuthenticationProvider.validateBindCredentials("cn=reader", null);
+    }
+
+    @Test
+    public void allowAnonymousAndAuthenticatedBinds() {
+        RangerAuthenticationProvider.validateBindCredentials("", "");
+        RangerAuthenticationProvider.validateBindCredentials("cn=reader", "secret");
     }
 
     @Test

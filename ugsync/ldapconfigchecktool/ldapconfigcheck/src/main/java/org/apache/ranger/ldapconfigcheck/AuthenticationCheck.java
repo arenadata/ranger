@@ -101,6 +101,9 @@ public class AuthenticationCheck {
 
     public boolean isAuthenticated(String ldapUrl, String bindDn, String bindPassword, String userName,
                                    String userPassword) {
+        if (bindDn != null && !bindDn.isEmpty() && (bindPassword == null || bindPassword.isEmpty())) {
+            return false;
+        }
         boolean isAuthenticated = false;
         //Verify Authentication
         Authentication authentication;

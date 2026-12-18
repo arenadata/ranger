@@ -317,12 +317,22 @@ cd $curr_dir
 mkdir -p $SOLR_RANGER_HOME/resources
 cp -r resources/* $SOLR_RANGER_HOME/resources
 
+# QueryElevationComponent requires exactly one config file in conf or data.
+ensure_audit_elevation() {
+    local config_file="$1/elevate.xml" data_dir="${2:-}"
+    if [ -e "$config_file" ] || { [ -n "$data_dir" ] && [ -e "$data_dir/elevate.xml" ]; }; then
+        return 0
+    fi
+    ( set -C; printf '%s\n' '<elevate/>' > "$config_file" )
+}
+
 if [ "$SOLR_DEPLOYMENT" = "standalone" ]; then
     echo "`date`|INFO|Configuring standalone instance"
     echo "`date`|INFO|Copying Ranger Audit Server configuration to $SOLR_RANGER_HOME"
     cp -r solr_standalone/* $SOLR_RANGER_HOME
     mkdir -p $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/conf
     cp -r conf/* $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/conf
+    ensure_audit_elevation "$SOLR_RANGER_HOME/$SOLR_RANGER_COLLECTION/conf" "$SOLR_RANGER_DATA_FOLDER" || exit 1
 
     sed  -e "s#{{MAX_AUDIT_RETENTION_DAYS}}#$MAX_AUDIT_RETENTION_DAYS#g" $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/conf/solrconfig.xml.j2 > $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/conf/solrconfig.xml
     sed  "s#{{RANGER_AUDITS_DATA_FOLDER}}#$SOLR_RANGER_DATA_FOLDER#g" $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/core.properties.j2 > $SOLR_RANGER_HOME/${SOLR_RANGER_COLLECTION}/core.properties
@@ -333,6 +343,7 @@ else
     cp -r solr_cloud/* $SOLR_RANGER_HOME
     mkdir -p $SOLR_RANGER_HOME/conf
     cp -r conf/* $SOLR_RANGER_HOME/conf
+    ensure_audit_elevation "$SOLR_RANGER_HOME/conf" || exit 1
 
     #Get the first ZooKeeper host:port/path
     #FIRST_SOLR_ZK=$(IFS="," ; set -- $SOLR_ZK ; echo $1)
