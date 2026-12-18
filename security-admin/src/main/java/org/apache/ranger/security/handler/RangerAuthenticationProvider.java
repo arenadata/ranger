@@ -480,6 +480,13 @@ public class RangerAuthenticationProvider implements AuthenticationProvider {
 		this.authenticator = authenticator;
 	}
 
+	// A named LDAP bind without a password can be treated as anonymous (RFC 4513).
+	static void validateBindCredentials(String bindDn, String password) {
+		if (bindDn != null && !bindDn.isEmpty() && (password == null || password.isEmpty())) {
+			throw new BadCredentialsException("A configured LDAP bind DN requires a password");
+		}
+	}
+
 	private Authentication getADBindAuthentication(Authentication authentication) {
 		try {
 			String rangerADURL = PropertiesUtil.getProperty("ranger.ldap.ad.url", "");
@@ -497,6 +504,7 @@ public class RangerAuthenticationProvider implements AuthenticationProvider {
 				userPassword = authentication.getCredentials().toString();
 			}
 
+			validateBindCredentials(rangerADBindDN, rangerADBindPassword);
 			LdapContextSource ldapContextSource = new DefaultSpringSecurityContextSource(rangerADURL);
 			ldapContextSource.setUserDn(rangerADBindDN);
 			ldapContextSource.setPassword(rangerADBindPassword);
@@ -562,6 +570,7 @@ public class RangerAuthenticationProvider implements AuthenticationProvider {
 				userPassword = authentication.getCredentials().toString();
 			}
 
+			validateBindCredentials(rangerLdapBindDN, rangerLdapBindPassword);
 			LdapContextSource ldapContextSource = new DefaultSpringSecurityContextSource(rangerLdapURL);
 			ldapContextSource.setUserDn(rangerLdapBindDN);
 			ldapContextSource.setPassword(rangerLdapBindPassword);
