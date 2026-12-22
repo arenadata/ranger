@@ -223,16 +223,21 @@ public final class LocalDirectoryResolver {
 
             Path childDirectory = directory.toPath();
 
-            if (!Files.exists(childDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.notExists(childDirectory, LinkOption.NOFOLLOW_LINKS)) {
+                Path parent = childDirectory.getParent();
+                if (parent != null && Files.notExists(parent)) {
+                    Files.createDirectories(parent, PosixFilePermissions.asFileAttribute(dirPermissions));
+                }
+
                 try {
-                    Files.createDirectories(childDirectory, PosixFilePermissions.asFileAttribute(dirPermissions));
+                    Files.createDirectory(childDirectory, PosixFilePermissions.asFileAttribute(dirPermissions));
+                    setGroupOwner(childDirectory, expectedGroup);
+                    Files.setAttribute(childDirectory, "posix:permissions", dirPermissions, LinkOption.NOFOLLOW_LINKS);
                 } catch (FileAlreadyExistsException ignored) {
-                    // Another local process can create the same child directory concurrently.
+                    // Only the creator may set permissions on a shared archive.
                 }
             }
 
-            setGroupOwner(childDirectory, expectedGroup);
-            Files.setPosixFilePermissions(childDirectory, dirPermissions);
             validateDirectoryAfterConcurrentCreate(childDirectory, dirPermissions, expectedOwner, expectedGroup, directoryLabel, ownershipLabel);
         }
 
@@ -243,9 +248,15 @@ public final class LocalDirectoryResolver {
 
             Path secureFile = file.toPath();
 
-            validateFile(secureFile, null, null, null, "File", ownershipLabel);
-            setGroupOwner(secureFile, expectedGroup);
-            Files.setPosixFilePermissions(secureFile, filePermissions);
+            PosixFileAttributes attrs = validateFile(secureFile, null, expectedOwner, null, "File", ownershipLabel);
+
+            // A different member of the group can write the index but cannot chmod or chgrp it.
+            if (expectedGroup != null && (attrs == null || !expectedGroup.equals(attrs.group().getName()))) {
+                setGroupOwner(secureFile, expectedGroup);
+            }
+            if (attrs == null || !attrs.permissions().equals(filePermissions)) {
+                Files.setAttribute(secureFile, "posix:permissions", filePermissions, LinkOption.NOFOLLOW_LINKS);
+            }
             validateFile(secureFile, filePermissions, expectedOwner, expectedGroup, "File", ownershipLabel);
         }
 
