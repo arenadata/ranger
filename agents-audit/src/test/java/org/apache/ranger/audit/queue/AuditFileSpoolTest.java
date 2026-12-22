@@ -32,6 +32,7 @@ import java.util.Properties;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class AuditFileSpoolTest {
     @Test
@@ -159,6 +160,38 @@ public class AuditFileSpoolTest {
             } finally {
                 deleteRecursively(base);
             }
+        }
+    }
+
+    @Test
+    public void testIndexWriterDoesNotRecreateOrFollowReplacedIndex() throws Exception {
+        Path base = Files.createTempDirectory("shared-audit-spool");
+        try {
+            Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwxr-xr-x"));
+            AuditFileSpool spool = initSpool(base, "disabled");
+            try {
+                Path index = spool.indexFile.toPath();
+                Files.delete(index);
+                try {
+                    spool.saveIndexFile();
+                    fail("Missing index must not be silently recreated");
+                } catch (java.nio.file.NoSuchFileException expected) {
+                    assertFalse(Files.exists(index));
+                }
+
+                Path target = Files.write(base.resolve("other"), new byte[] {1});
+                Files.createSymbolicLink(index, target);
+                try {
+                    spool.saveIndexFile();
+                    fail("Index must not follow a symbolic link");
+                } catch (IOException expected) {
+                    assertEquals(1, Files.size(target));
+                }
+            } finally {
+                spool.stop();
+            }
+        } finally {
+            deleteRecursively(base);
         }
     }
 
