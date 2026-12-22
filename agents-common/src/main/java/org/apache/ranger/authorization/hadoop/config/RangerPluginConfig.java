@@ -21,13 +21,15 @@ package org.apache.ranger.authorization.hadoop.config;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.hadoop.conf.Configuration;
 import org.apache.ranger.authorization.utils.StringUtil;
 import org.apache.ranger.plugin.policyengine.RangerPolicyEngineOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.util.Collections;
 import java.util.HashSet;
@@ -277,12 +279,12 @@ public class RangerPluginConfig extends RangerConfiguration {
         String securityCfg = "ranger-" + serviceType + "-security.xml";
         String sslCfg 	   = "ranger-" + serviceType + "-policymgr-ssl.xml";
 
-        if (!addResourceIfReadable(auditCfg)) {
-            addAuditResource(serviceType);
+        if (!addPluginResource(auditCfg)) {
+            LOG.warn("Missing or unreadable {}. Audit is disabled unless configured separately.", auditCfg);
         }
 
-        if (!addResourceIfReadable(securityCfg)) {
-            addSecurityResource(serviceType);
+        if (!addPluginResource(securityCfg)) {
+            LOG.warn("Missing or unreadable {}. Ranger Admin URL and service name are not set unless configured separately.", securityCfg);
         }
 
         if (!addResourceIfReadable(sslCfg)) {
@@ -297,59 +299,37 @@ public class RangerPluginConfig extends RangerConfiguration {
             String serviceSecurityCfg = "ranger-" + serviceType + "-" + serviceName + "-security.xml";
             String serviceSslCfg      = "ranger-" + serviceType + "-" + serviceName + "-policymgr-ssl.xml";
 
-            addResourceIfReadable(serviceAuditCfg);
-            addResourceIfReadable(serviceSecurityCfg);
+            addPluginResource(serviceAuditCfg);
+            addPluginResource(serviceSecurityCfg);
             addResourceIfReadable(serviceSslCfg);
         }
     }
 
-    private void  addSecurityResource(String serviceType) {
-        if(LOG.isDebugEnabled()) {
-            LOG.debug("==> addSecurityResource(Service Type: " + serviceType );
+    private boolean addPluginResource(String name) {
+        URL url = getFileLocation(name);
+        if (url == null) {
+            return false;
         }
 
-        Configuration rangerConf = RangerLegacyConfigBuilder.getSecurityConfig(serviceType);
-
-        if (rangerConf != null ) {
-            addResource(rangerConf);
-        } else {
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("Unable to add the Security Config for " + serviceType + ". Plugin won't be enabled!");
-            }
-        }
-
-        if (LOG.isDebugEnabled()) {
-            LOG.debug("<= addSecurityResource(Service Type: " + serviceType );
-        }
-    }
-
-    private void  addAuditResource(String serviceType) {
-
-        if (LOG.isDebugEnabled()) {
-            LOG.debug("==> addAuditResource(Service Type: " + serviceType );
-        }
-
+        // Hadoop may not open a URL until the first property lookup.
         try {
-            URL url = RangerLegacyConfigBuilder.getAuditConfig(serviceType);
-
-            if (url != null) {
-                addResource(url);
-
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("==> addAuditResource() URL" + url.getPath());
+            if ("file".equals(url.getProtocol())) {
+                File file = new File(url.toURI());
+                if (!file.isFile() || !file.canRead()) {
+                    return false;
                 }
             } else {
-                LOG.warn("No readable audit configuration found (ranger-{}-audit.xml or {}); continuing without these files",
-                        serviceType, RangerConfigConstants.XASECURE_AUDIT_FILE);
+                try (InputStream ignored = url.openStream()) {
+                    // Check classpath resources before registering them for lazy loading.
+                }
             }
-
-        } catch (Throwable t) {
-            LOG.warn("Unable to load legacy audit configuration for {}", serviceType, t);
+        } catch (IOException | URISyntaxException | SecurityException e) {
+            LOG.warn("Unable to read {}", name, e);
+            return false;
         }
 
-        if (LOG.isDebugEnabled()) {
-            LOG.debug("<== addAuditResource(Service Type: " + serviceType + ")");
-        }
+        addResource(url);
+        return true;
     }
 
     private void addSslConfigResource(String serviceType) {

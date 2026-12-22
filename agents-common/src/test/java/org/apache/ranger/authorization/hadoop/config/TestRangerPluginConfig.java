@@ -29,6 +29,7 @@ import org.mockito.Mockito;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
@@ -57,20 +58,40 @@ public class TestRangerPluginConfig {
     }
 
     @Test
-    public void testLegacyAuditNextToSiteFile() throws IOException {
+    public void testNoLegacyLookupsForMissingPluginFiles() throws IOException {
         writeConfig("xasecure-audit.xml", AUDIT_KEY, "true");
+        writeConfig("xasecure-hive-security.xml", "ranger.plugin.hive.service.name", "old");
 
-        assertEquals("true", loadConfig("hive").get(AUDIT_KEY));
+        try (MockedStatic<RangerLegacyConfigBuilder> legacy = Mockito.mockStatic(RangerLegacyConfigBuilder.class, Mockito.CALLS_REAL_METHODS)) {
+            RangerPluginConfig config = loadConfig("hive");
+
+            assertNull(config.get(AUDIT_KEY));
+            assertNull(config.getServiceName());
+            legacy.verify(() -> RangerLegacyConfigBuilder.getSecurityConfig("hive"), Mockito.never());
+            legacy.verify(() -> RangerLegacyConfigBuilder.getAuditConfig("hive"), Mockito.never());
+        }
     }
 
     @Test
-    public void testSkipDirectoryAndFindNextLegacyAuditFile() throws IOException {
-        conf.newFolder("xasecure-audit.xml");
-        conf.newFolder("hbase");
-        conf.newFile("hbase/hbase-site.xml");
-        writeConfig("hbase/xasecure-audit.xml", AUDIT_KEY, "true");
+    public void testUnreadableFilesDoNotBreakSslLoading() throws IOException {
+        conf.newFolder("ranger-hdfs-audit.xml");
+        conf.newFolder("ranger-hdfs-security.xml");
+        writeConfig("ranger-hdfs-policymgr-ssl.xml", "test.ssl", "loaded");
 
-        assertEquals("true", loadConfig("spark").get(AUDIT_KEY));
+        RangerPluginConfig config = loadConfig("hdfs");
+
+        assertNull(config.get(AUDIT_KEY));
+        assertNull(config.getServiceName());
+        assertEquals("loaded", config.get("test.ssl"));
+    }
+
+    @Test
+    public void testSslPathFromSecurityConfigStillWorks() throws IOException {
+        writeConfig("custom-ssl.xml", "test.ssl", "custom");
+        writeConfig("ranger-hbase-security.xml", "ranger.plugin.hbase.policy.rest.ssl.config.file",
+                new File(conf.getRoot(), "custom-ssl.xml").getPath());
+
+        assertEquals("custom", loadConfig("hbase").get("test.ssl"));
     }
 
     @Test
@@ -91,23 +112,13 @@ public class TestRangerPluginConfig {
         assertTrue(error.getMessage(), error.getMessage().contains(ADMIN_URL_KEY));
     }
 
-    private RangerPluginConfig loadConfig(String serviceType) throws IOException {
-        File hiveSite = conf.newFile("hive-site.xml");
-        File hbaseSite = new File(conf.getRoot(), "hbase/hbase-site.xml");
-
-        // Redirect only resource discovery; Hadoop still loads the XML from disk.
-        try (MockedStatic<RangerLegacyConfigBuilder> legacy = Mockito.mockStatic(RangerLegacyConfigBuilder.class, Mockito.CALLS_REAL_METHODS)) {
-            legacy.when(() -> RangerLegacyConfigBuilder.getFileLocation("hive-site.xml")).thenReturn(hiveSite.getPath());
-            legacy.when(() -> RangerLegacyConfigBuilder.getFileLocation("hbase-site.xml")).thenReturn(hbaseSite.getPath());
-            legacy.when(() -> RangerLegacyConfigBuilder.getFileLocation("hdfs-site.xml")).thenReturn(null);
-
-            return new RangerPluginConfig(serviceType, null, null, null, null, null) {
-                @Override
-                public boolean addResourceIfReadable(String name) {
-                    return super.addResourceIfReadable(new File(conf.getRoot(), name).getPath());
-                }
-            };
-        }
+    private RangerPluginConfig loadConfig(String serviceType) {
+        return new RangerPluginConfig(serviceType, null, null, null, null, null) {
+            @Override
+            URL getFileLocation(String name) {
+                return super.getFileLocation(new File(conf.getRoot(), name).getPath());
+            }
+        };
     }
 
     private void writeConfig(String name, String key, String value) throws IOException {
