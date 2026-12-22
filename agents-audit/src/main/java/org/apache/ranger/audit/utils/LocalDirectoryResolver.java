@@ -249,6 +249,17 @@ public final class LocalDirectoryResolver {
             validateFile(secureFile, filePermissions, expectedOwner, expectedGroup, "File", ownershipLabel);
         }
 
+        public void prepareExistingCacheFile(Path file) throws IOException {
+            // Only the owner of a private cache can restore its mode. Shared files keep theirs.
+            Set<PosixFilePermission> required = expectedGroup == null ? null : filePermissions;
+            PosixFileAttributes attrs = validateFile(file, required, expectedOwner, expectedGroup, "File", ownershipLabel);
+
+            if (expectedOwner != null && attrs != null && !attrs.permissions().equals(filePermissions)) {
+                Files.setAttribute(file, "posix:permissions", filePermissions, LinkOption.NOFOLLOW_LINKS);
+                validateFile(file, filePermissions, expectedOwner, null, "File", ownershipLabel);
+            }
+        }
+
         private void ensureBaseDirectory() throws IOException {
             Path baseDirectory = Paths.get(basePath);
 
@@ -297,7 +308,7 @@ public final class LocalDirectoryResolver {
             }
         }
 
-        private void validateFile(Path file, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {
+        private PosixFileAttributes validateFile(Path file, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {
             if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException(label + " is not a regular file: " + file);
             }
@@ -318,7 +329,11 @@ public final class LocalDirectoryResolver {
                 if (expectedGroup != null && !StringUtils.equals(attrs.group().getName(), expectedGroup)) {
                     throw new IOException("Unexpected group on " + ownershipLabel + " " + file + ": expected " + expectedGroup + ", actual " + attrs.group().getName());
                 }
+
+                return attrs;
             }
+
+            return null;
         }
 
         private void validateDirectoryAfterConcurrentCreate(Path directory, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {
