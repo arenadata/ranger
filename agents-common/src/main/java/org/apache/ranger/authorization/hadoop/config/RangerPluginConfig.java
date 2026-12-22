@@ -337,45 +337,21 @@ public class RangerPluginConfig extends RangerConfiguration {
             LOG.debug("==> addSslConfigResource(Service Type: " + serviceType);
         }
 
-        try {
-            String sslConfigFile = this.get(RangerLegacyConfigBuilder.getPropertyName(RangerConfigConstants.RANGER_PLUGIN_REST_SSL_CONFIG_FILE, serviceType));
-
-            URL url = getSSLConfigResource(sslConfigFile);
-            if (url != null) {
-                addResource(url);
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("SSL config file URL:" + url.getPath());
+        // The lookup can trigger Hadoop's lazy parsing of the audit and security XMLs.
+        String sslConfigFile = get(RangerLegacyConfigBuilder.getPropertyName(RangerConfigConstants.RANGER_PLUGIN_REST_SSL_CONFIG_FILE, serviceType));
+        if (StringUtils.isNotBlank(sslConfigFile)) {
+            File file = new File(sslConfigFile);
+            try {
+                if (file.isFile() && file.canRead()) {
+                    addResource(file.toURI().toURL());
                 }
-            }
-        } catch (Throwable t) {
-            LOG.warn(" Unable to find SSL Configs");
-
-            if (LOG.isDebugEnabled()) {
-                LOG.debug(" Unable to find SSL Configs");
+            } catch (IOException | SecurityException e) {
+                LOG.warn("Unable to read SSL configuration file {}", sslConfigFile, e);
             }
         }
 
         if (LOG.isDebugEnabled()) {
             LOG.debug("<== addSslConfigResource(Service Type: " + serviceType + ")");
         }
-    }
-
-    private URL getSSLConfigResource(String fileName) throws Throwable {
-        URL ret = null;
-
-        try {
-            if (fileName != null) {
-                File f = new File(fileName);
-                if (f.exists() && f.canRead()) {
-                    ret = f.toURI().toURL();
-                }
-            }
-        } catch (Throwable t) {
-            LOG.error("Unable to read SSL configuration file:" + fileName);
-
-            throw t;
-        }
-
-        return ret;
     }
 }

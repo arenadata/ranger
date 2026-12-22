@@ -103,6 +103,25 @@ public class TestRangerPluginConfig {
     }
 
     @Test
+    public void testMalformedSecurityXmlIsNotTreatedAsMissingUrl() throws IOException {
+        String xml = "<configuration><property><name>" + ADMIN_URL_KEY
+                + "</name><value>http://admin:6080</value></property><property>";
+        Files.write(conf.newFile("ranger-spark-security.xml").toPath(), xml.getBytes(StandardCharsets.UTF_8));
+
+        for (boolean includeSsl : new boolean[] {false, true}) {
+            if (includeSsl) {
+                writeConfig("ranger-spark-policymgr-ssl.xml", "test.ssl", "loaded");
+            }
+            RuntimeException error = assertThrows(RuntimeException.class, () -> loadConfig("spark"));
+            Throwable cause = error;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            assertTrue(error.toString(), cause instanceof javax.xml.stream.XMLStreamException);
+        }
+    }
+
+    @Test
     public void testMissingAdminUrlNamesPluginProperty() throws IOException {
         RangerPluginConfig config = loadConfig("spark");
 
