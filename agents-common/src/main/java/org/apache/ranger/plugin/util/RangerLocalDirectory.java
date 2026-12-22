@@ -21,7 +21,15 @@ import org.apache.ranger.audit.utils.LocalDirectoryResolver;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.Writer;
+import java.nio.charset.Charset;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
 
 public final class RangerLocalDirectory {
@@ -65,6 +73,29 @@ public final class RangerLocalDirectory {
 
 		public void secureFile(File file) throws IOException {
 			delegate.secureFile(file);
+		}
+
+		public Writer newCacheWriter(File file) throws IOException {
+			Path path = file.toPath();
+
+			// A shared cache can be writable by a user who cannot chmod or chgrp it.
+			if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS) && createCacheFile(path)) {
+				secureFile(file);
+			} else {
+				delegate.prepareExistingCacheFile(path);
+			}
+
+			return Files.newBufferedWriter(path, Charset.defaultCharset(), StandardOpenOption.WRITE,
+					StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+		}
+
+		private boolean createCacheFile(Path path) throws IOException {
+			try {
+				Files.createFile(path, PosixFilePermissions.asFileAttribute(getFilePermissions()));
+				return true;
+			} catch (FileAlreadyExistsException ignored) {
+				return false;
+			}
 		}
 	}
 }

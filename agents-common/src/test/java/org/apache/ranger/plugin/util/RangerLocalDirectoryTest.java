@@ -23,6 +23,8 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -37,6 +39,108 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class RangerLocalDirectoryTest {
+	@Test
+	public void testDisabledKeepsExistingFilePermissions() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_DISABLED, FileUtils.parsePermissions("700"), FileUtils.parsePermissions("666"));
+			Path file = base.resolve("policies.json");
+
+			write(directory, file, "initial");
+			assertEquals(FileUtils.parsePermissions("666"), Files.getPosixFilePermissions(file));
+			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("600"));
+			write(directory, file, "new");
+
+			assertEquals("new", read(file));
+			assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	@Test
+	public void testPerUserRestoresPrivatePermissionsBeforeWriting() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_PERUSER, Files.getPosixFilePermissions(base), FileUtils.parsePermissions("666"));
+			directory.ensureDirectory();
+			Path file = Paths.get(directory.getPath(), "policies.json");
+
+			write(directory, file, "initial");
+			for (String mode : new String[] {"666", "644", "400"}) {
+				Files.setPosixFilePermissions(file, FileUtils.parsePermissions(mode));
+				write(directory, file, mode);
+				assertEquals(mode, read(file));
+				assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+			}
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	@Test
+	public void testPerGroupValidatesBeforeTruncating() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_PERGROUP, Files.getPosixFilePermissions(base), FileUtils.parsePermissions("666"));
+			directory.ensureDirectory();
+			Path file = Paths.get(directory.getPath(), "policies.json");
+
+			write(directory, file, "initial");
+			write(directory, file, "new");
+			assertEquals("new", read(file));
+			assertEquals(FileUtils.parsePermissions("660"), Files.getPosixFilePermissions(file));
+			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("666"));
+			try {
+				write(directory, file, "unexpected");
+				fail("Expected unsafe cache permissions to be rejected");
+			} catch (IOException e) {
+				assertTrue(e.getMessage().contains("Unsafe permissions"));
+			}
+			assertEquals("new", read(file));
+			assertEquals(FileUtils.parsePermissions("666"), Files.getPosixFilePermissions(file));
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	@Test
+	public void testCacheWriterRejectsSymlink() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_DISABLED, Files.getPosixFilePermissions(base), FileUtils.parsePermissions("666"));
+			Path target = Files.write(base.resolve("target"), "original".getBytes(StandardCharsets.UTF_8));
+			Path link = Files.createSymbolicLink(base.resolve("policies.json"), target);
+			try {
+				write(directory, link, "unexpected");
+				fail("Expected symlink to be rejected");
+			} catch (IOException e) {
+				assertTrue(e.getMessage().contains("not a regular file"));
+			}
+			assertEquals("original", read(target));
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	private static String read(Path file) throws IOException {
+		return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+	}
+
+	private static void write(RangerLocalDirectory.ResolvedDirectory directory, Path file, String data) throws IOException {
+		try (Writer writer = directory.newCacheWriter(file.toFile())) {
+			writer.write(data);
+		}
+	}
+
 	@Test
 	public void testPerUserDirectoryUsesPrivatePermissions() throws Exception {
 		Path baseDir = Files.createTempDirectory("ranger-policy-cache");
