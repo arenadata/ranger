@@ -40,7 +40,7 @@ import static org.junit.Assert.fail;
 
 public class RangerLocalDirectoryTest {
 	@Test
-	public void testDisabledKeepsExistingFilePermissions() throws Exception {
+	public void testDisabledKeepsStricterExistingFilePermissions() throws Exception {
 		Path base = Files.createTempDirectory("ranger-policy-cache");
 
 		try {
@@ -55,6 +55,24 @@ public class RangerLocalDirectoryTest {
 
 			assertEquals("new", read(file));
 			assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	@Test
+	public void testDisabledRestrictsExistingFileBeforeWriting() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_DISABLED, FileUtils.parsePermissions("700"), FileUtils.parsePermissions("600"));
+			Path file = Files.createFile(base.resolve("policies.json"));
+			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("666"));
+			try (Writer writer = directory.newCacheWriter(file.toFile())) {
+				assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+				writer.write("new");
+			}
+			assertEquals("new", read(file));
 		} finally {
 			deleteRecursively(base);
 		}

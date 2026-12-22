@@ -31,6 +31,7 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashSet;
 import java.util.Set;
 
 public final class LocalDirectoryResolver {
@@ -261,14 +262,27 @@ public final class LocalDirectoryResolver {
         }
 
         public void prepareExistingCacheFile(Path file) throws IOException {
-            // Only the owner of a private cache can restore its mode. Shared files keep theirs.
             Set<PosixFilePermission> required = expectedGroup == null ? null : filePermissions;
             PosixFileAttributes attrs = validateFile(file, required, expectedOwner, expectedGroup, "File", ownershipLabel);
 
-            if (expectedOwner != null && attrs != null && !attrs.permissions().equals(filePermissions)) {
-                Files.setAttribute(file, "posix:permissions", filePermissions, LinkOption.NOFOLLOW_LINKS);
-                validateFile(file, filePermissions, expectedOwner, null, "File", ownershipLabel);
+            if (attrs == null || attrs.permissions().equals(filePermissions)) {
+                return;
             }
+
+            Set<PosixFilePermission> permissions = filePermissions;
+            if (expectedOwner == null) {
+                // In disabled mode never widen a shared cache or chmod another user's file.
+                if (filePermissions.containsAll(attrs.permissions())) {
+                    return;
+                }
+                if (!attrs.owner().getName().equals(getCurrentProcessUser("cache"))) {
+                    throw new IOException("Unsafe permissions on shared cache file " + file + ": " + attrs.permissions());
+                }
+                permissions = new HashSet<>(attrs.permissions());
+                permissions.retainAll(filePermissions);
+            }
+            Files.setAttribute(file, "posix:permissions", permissions, LinkOption.NOFOLLOW_LINKS);
+            validateFile(file, permissions, expectedOwner, null, "File", ownershipLabel);
         }
 
         private void ensureBaseDirectory() throws IOException {
