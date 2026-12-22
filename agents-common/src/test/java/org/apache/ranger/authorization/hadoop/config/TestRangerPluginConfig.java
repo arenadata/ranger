@@ -122,6 +122,17 @@ public class TestRangerPluginConfig {
     }
 
     @Test
+    public void testMissingServiceNameNamesPluginProperty() throws IOException {
+        writeConfig("ranger-spark-security.xml", ADMIN_URL_KEY, "http://admin:6080");
+        RangerPluginConfig config = loadConfig("spark");
+        for (String name : new String[] {null, "", "   "}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
+                    new RangerAdminRESTClient().init(name, "spark", config.getPropertyPrefix(), config));
+            assertTrue(error.getMessage(), error.getMessage().contains("ranger.plugin.spark.service.name"));
+        }
+    }
+
+    @Test
     public void testMissingAdminUrlNamesPluginProperty() throws IOException {
         RangerPluginConfig config = loadConfig("spark");
 

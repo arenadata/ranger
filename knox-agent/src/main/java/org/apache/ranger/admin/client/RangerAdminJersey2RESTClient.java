@@ -125,6 +125,9 @@ public class RangerAdminJersey2RESTClient extends AbstractRangerAdminClient {
 		if (configURLs.isEmpty()) {
 			throw new IllegalArgumentException("At least one Ranger Admin URL is required. Set " + configPropertyPrefix + ".policy.rest.url");
 		}
+		if (StringUtils.isBlank(serviceName)) {
+			throw new IllegalArgumentException("Ranger service name is required. Set " + configPropertyPrefix + ".service.name");
+		}
 
 		this.lastKnownActiveUrlIndex = new Random().nextInt(configURLs.size());
 		String url = configURLs.get(this.lastKnownActiveUrlIndex);
