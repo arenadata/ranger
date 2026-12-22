@@ -24,6 +24,7 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -39,7 +40,7 @@ import static org.junit.Assert.fail;
 
 public class RangerLocalDirectoryTest {
 	@Test
-	public void testDisabledKeepsExistingFilePermissions() throws Exception {
+	public void testDisabledKeepsStricterExistingFilePermissions() throws Exception {
 		Path base = Files.createTempDirectory("ranger-policy-cache");
 
 		try {
@@ -52,8 +53,26 @@ public class RangerLocalDirectoryTest {
 			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("600"));
 			write(directory, file, "new");
 
-			assertEquals("new", Files.readString(file));
+			assertEquals("new", read(file));
 			assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+		} finally {
+			deleteRecursively(base);
+		}
+	}
+
+	@Test
+	public void testDisabledRestrictsExistingFileBeforeWriting() throws Exception {
+		Path base = Files.createTempDirectory("ranger-policy-cache");
+		try {
+			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
+					RangerLocalDirectory.SUBDIR_MODE_DISABLED, FileUtils.parsePermissions("700"), FileUtils.parsePermissions("600"));
+			Path file = Files.createFile(base.resolve("policies.json"));
+			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("666"));
+			try (Writer writer = directory.newCacheWriter(file.toFile())) {
+				assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
+				writer.write("new");
+			}
+			assertEquals("new", read(file));
 		} finally {
 			deleteRecursively(base);
 		}
@@ -73,7 +92,7 @@ public class RangerLocalDirectoryTest {
 			for (String mode : new String[] {"666", "644", "400"}) {
 				Files.setPosixFilePermissions(file, FileUtils.parsePermissions(mode));
 				write(directory, file, mode);
-				assertEquals(mode, Files.readString(file));
+				assertEquals(mode, read(file));
 				assertEquals(FileUtils.parsePermissions("600"), Files.getPosixFilePermissions(file));
 			}
 		} finally {
@@ -93,7 +112,7 @@ public class RangerLocalDirectoryTest {
 
 			write(directory, file, "initial");
 			write(directory, file, "new");
-			assertEquals("new", Files.readString(file));
+			assertEquals("new", read(file));
 			assertEquals(FileUtils.parsePermissions("660"), Files.getPosixFilePermissions(file));
 			Files.setPosixFilePermissions(file, FileUtils.parsePermissions("666"));
 			try {
@@ -102,7 +121,7 @@ public class RangerLocalDirectoryTest {
 			} catch (IOException e) {
 				assertTrue(e.getMessage().contains("Unsafe permissions"));
 			}
-			assertEquals("new", Files.readString(file));
+			assertEquals("new", read(file));
 			assertEquals(FileUtils.parsePermissions("666"), Files.getPosixFilePermissions(file));
 		} finally {
 			deleteRecursively(base);
@@ -116,7 +135,7 @@ public class RangerLocalDirectoryTest {
 		try {
 			RangerLocalDirectory.ResolvedDirectory directory = RangerLocalDirectory.resolve(base.toString(),
 					RangerLocalDirectory.SUBDIR_MODE_DISABLED, Files.getPosixFilePermissions(base), FileUtils.parsePermissions("666"));
-			Path target = Files.writeString(base.resolve("target"), "original");
+			Path target = Files.write(base.resolve("target"), "original".getBytes(StandardCharsets.UTF_8));
 			Path link = Files.createSymbolicLink(base.resolve("policies.json"), target);
 			try {
 				write(directory, link, "unexpected");
@@ -124,10 +143,14 @@ public class RangerLocalDirectoryTest {
 			} catch (IOException e) {
 				assertTrue(e.getMessage().contains("not a regular file"));
 			}
-			assertEquals("original", Files.readString(target));
+			assertEquals("original", read(target));
 		} finally {
 			deleteRecursively(base);
 		}
+	}
+
+	private static String read(Path file) throws IOException {
+		return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
 	}
 
 	private static void write(RangerLocalDirectory.ResolvedDirectory directory, Path file, String data) throws IOException {
