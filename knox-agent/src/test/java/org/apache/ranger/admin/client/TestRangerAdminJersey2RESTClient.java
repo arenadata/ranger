@@ -32,6 +32,18 @@ import static org.mockito.Mockito.mock;
 
 public class TestRangerAdminJersey2RESTClient {
     @Test
+    public void testMissingServiceNameNamesKnoxProperty() {
+        String prefix = "ranger.plugin.knox";
+        Configuration config = new Configuration(false);
+        config.set(prefix + ".policy.rest.url", "http://admin:6080");
+        for (String name : new String[] {null, "", "   "}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
+                    new RangerAdminJersey2RESTClient().init(name, "knox", prefix, config));
+            assertTrue(error.getMessage(), error.getMessage().contains(prefix + ".service.name"));
+        }
+    }
+
+    @Test
     public void testRetryPreservesOriginalFailure() {
         String prefix = "ranger.plugin.knox";
         String url = "http://admin:6080";
