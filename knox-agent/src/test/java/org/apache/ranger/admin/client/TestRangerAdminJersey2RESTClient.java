@@ -22,10 +22,36 @@ package org.apache.ranger.admin.client;
 import org.apache.hadoop.conf.Configuration;
 import org.junit.Test;
 
+import javax.ws.rs.ProcessingException;
+import javax.ws.rs.client.Client;
+
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
 
 public class TestRangerAdminJersey2RESTClient {
+    @Test
+    public void testRetryPreservesOriginalFailure() {
+        String prefix = "ranger.plugin.knox";
+        String url = "http://admin:6080";
+        Configuration config = new Configuration(false);
+        config.set(prefix + ".policy.rest.url", url);
+        config.setInt(prefix + ".policy.rest.client.max.retry.attempts", 1);
+        config.setInt(prefix + ".policy.rest.client.retry.interval.ms", 0);
+        RangerAdminJersey2RESTClient client = new RangerAdminJersey2RESTClient() {
+            @Override
+            Client getClient() {
+                return mock(Client.class);
+            }
+        };
+        client.init("knox_test", "knox", prefix, config);
+        ProcessingException failure = new ProcessingException("request failed", new java.io.IOException("connection lost"));
+        assertTrue(client.shouldRetry(url, 0, 0, failure));
+        ProcessingException error = assertThrows(ProcessingException.class, () -> client.shouldRetry(url, 0, 1, failure));
+        assertSame(failure, error.getCause());
+    }
+
     @Test
     public void testMissingAdminUrlNamesKnoxProperty() {
         String prefix = "ranger.plugin.knox";

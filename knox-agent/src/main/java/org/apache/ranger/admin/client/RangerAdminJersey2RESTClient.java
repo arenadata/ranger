@@ -1138,7 +1138,7 @@ public class RangerAdminJersey2RESTClient extends AbstractRangerAdminClient {
 	}
 
 	protected boolean shouldRetry(String currentUrl, int index, int retryAttemptCount, ProcessingException ex) {
-		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl + ". Error: " + ex.getMessage());
+		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl, ex);
 
 		boolean isLastUrl = index == (configURLs.size() - 1);
 
