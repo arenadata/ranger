@@ -112,26 +112,24 @@ public class RangerLegacyConfigBuilder {
 
 
 	public  static URL getAuditResource(String fName) throws Throwable {
-		URL ret = null;
+		for (String cfgFile : new String[] {"hive-site.xml", "hbase-site.xml", "hdfs-site.xml"}) {
+			String loc = getFileLocation(cfgFile);
+			if (loc == null) {
+				continue;
+			}
 
-		try {
-			for(String  cfgFile : 	new String[] {  "hive-site.xml",  "hbase-site.xml",  "hdfs-site.xml" } ) {
-				String loc = getFileLocation(cfgFile);
-				if (loc != null) {
-					File f = new File(loc);
-					if ( f.exists() && f.canRead()) {
-						File parentFile = new File(loc).getParentFile();
-								   ret  = new File(parentFile, RangerConfigConstants.XASECURE_AUDIT_FILE).toURI().toURL();
-						break;
-					}
-				}
+			File siteFile = new File(loc);
+			if (!siteFile.isFile() || !siteFile.canRead()) {
+				continue;
+			}
+
+			// Hadoop may defer opening the URL until a configuration property is read.
+			File auditFile = new File(siteFile.getParentFile(), RangerConfigConstants.XASECURE_AUDIT_FILE);
+			if (auditFile.isFile() && auditFile.canRead()) {
+				return auditFile.toURI().toURL();
 			}
 		}
-		catch(Throwable t) {
-			LOG.error("Missing Ranger Audit configuration files...");
-			throw t;
-		}
-		return ret;
+		return null;
 	}
 
 	public static Configuration  buildRangerSecurityConf(String serviceType) {
