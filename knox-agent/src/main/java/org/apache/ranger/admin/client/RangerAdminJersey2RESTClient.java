@@ -122,6 +122,10 @@ public class RangerAdminJersey2RESTClient extends AbstractRangerAdminClient {
 		rangerAdminCookieName = config.get(configPropertyPrefix + ".policy.rest.client.session.cookie.name", RangerCommonConstants.DEFAULT_COOKIE_NAME);
 
 		configURLs = StringUtil.getURLs(tmpUrl);
+		if (configURLs.isEmpty()) {
+			throw new IllegalArgumentException("At least one Ranger Admin URL is required. Set " + configPropertyPrefix + ".policy.rest.url");
+		}
+
 		this.lastKnownActiveUrlIndex = new Random().nextInt(configURLs.size());
 		String url = configURLs.get(this.lastKnownActiveUrlIndex);
 		_isSSL = isSsl(url);

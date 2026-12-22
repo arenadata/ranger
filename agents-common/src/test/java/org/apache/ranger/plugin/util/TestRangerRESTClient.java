@@ -23,9 +23,11 @@ package org.apache.ranger.plugin.util;
 import org.apache.hadoop.conf.Configuration;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.Arrays;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -38,6 +40,18 @@ public class TestRangerRESTClient {
 
             assertTrue(error.getMessage(), error.getMessage().contains("Ranger Admin URL"));
         }
+    }
+
+    @Test
+    public void testRetryPreservesOriginalFailure() throws Exception {
+        String url = "http://admin:6080";
+        RangerRESTClient client = new RangerRESTClient(url, null, new Configuration(false));
+        client.setMaxRetryAttempts(1);
+        client.setRetryIntervalMs(0);
+        IOException failure = new IOException("request failed", new IOException("connection lost"));
+
+        assertTrue(client.shouldRetry(url, 0, 0, failure));
+        assertSame(failure, assertThrows(IOException.class, () -> client.shouldRetry(url, 0, 1, failure)));
     }
 
     @Test

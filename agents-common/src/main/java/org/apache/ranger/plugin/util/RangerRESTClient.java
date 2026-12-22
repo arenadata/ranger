@@ -786,7 +786,7 @@ public class RangerRESTClient {
 	}
 
 	protected boolean shouldRetry(String currentUrl, int index, int retryAttemptCount, Exception ex) throws Exception {
-		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl + ". Error: " + ex.getMessage());
+		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl, ex);
 
 		boolean isLastUrl = index == (configuredURLs.size() - 1);
 
