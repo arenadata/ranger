@@ -24,9 +24,12 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.BlockingQueue;
@@ -457,7 +460,7 @@ public class AuditFileSpool implements Runnable {
 			while (true) {
 				outLogFile = new File(logFolder, newFileName);
 				File archiveLogFile = new File(archiveFolder, newFileName);
-				if (!outLogFile.exists() && !archiveLogFile.exists()) {
+				if (!archiveLogFile.exists() && outLogFile.createNewFile()) {
 					break;
 				}
 				i++;
@@ -468,16 +471,12 @@ public class AuditFileSpool implements Runnable {
 			}
 			fileName = newFileName;
 			logger.info("Creating new file. queueName={}, filename={}",queueProvider.getName(), fileName);
-			boolean created = outLogFile.createNewFile();
-			if (created)
-				try {
-					resolvedLogDirectory.secureFile(outLogFile);
-				} catch (Exception e) {
-					logger.debug("Failed to set permissions on {}", outLogFile, e);
-				}
-			// Open the file
-			logWriter = new PrintWriter(new BufferedWriter(new FileWriter(
-					outLogFile)));
+			try {
+				resolvedLogDirectory.secureFile(outLogFile);
+			} catch (Exception e) {
+				logger.debug("Failed to set permissions on {}", outLogFile, e);
+			}
+			logWriter = new PrintWriter(openExisting(outLogFile, StandardOpenOption.APPEND));
 
 			AuditIndexRecord tmpIndexRecord = new AuditIndexRecord();
 
@@ -495,8 +494,7 @@ public class AuditFileSpool implements Runnable {
 				// This means the process just started. We need to open the file
 				// in append mode.
 				logger.info("Opening existing file for append. queueName={}, filename={}", queueProvider.getName(), currentWriterIndexRecord.getFilePath());
-				logWriter = new PrintWriter(new BufferedWriter(new FileWriter(
-						currentWriterIndexRecord.getFilePath(), true)));
+				logWriter = new PrintWriter(openExisting(new File(currentWriterIndexRecord.getFilePath()), StandardOpenOption.APPEND));
 			}
 		}
 		return logWriter;
@@ -584,10 +582,16 @@ public class AuditFileSpool implements Runnable {
 		}
 	}
 
+	private static BufferedWriter openExisting(File file, StandardOpenOption mode) throws IOException {
+		// O_CREAT can reject another user's writable file in a sticky directory.
+		return Files.newBufferedWriter(file.toPath(), Charset.defaultCharset(), StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS);
+	}
+
 	synchronized void saveIndexFile() throws IOException {
-		try (PrintWriter out = new PrintWriter(indexFile)) {
+		try (BufferedWriter out = openExisting(indexFile, StandardOpenOption.TRUNCATE_EXISTING)) {
 			for (AuditIndexRecord auditIndexRecord : indexRecords) {
-				out.println(MiscUtil.stringify(auditIndexRecord));
+				out.write(MiscUtil.stringify(auditIndexRecord));
+				out.newLine();
 			}
 		}
 		resolvedLogDirectory.secureFile(indexFile);
@@ -597,11 +601,10 @@ public class AuditFileSpool implements Runnable {
 			throws IOException {
 		logger.info("Moving to done file. {}, queueName={}, consumer={}", indexRecord.getFilePath(), queueProvider.getName(), consumerProvider.getName());
 		String line = MiscUtil.stringify(indexRecord);
-		PrintWriter out = new PrintWriter(new BufferedWriter(new FileWriter(
-				indexDoneFile, true)));
-		out.println(line);
-		out.flush();
-		out.close();
+		try (BufferedWriter out = openExisting(indexDoneFile, StandardOpenOption.APPEND)) {
+			out.write(line);
+			out.newLine();
+		}
 		resolvedLogDirectory.secureFile(indexDoneFile);
 
 		// Move to archive folder
