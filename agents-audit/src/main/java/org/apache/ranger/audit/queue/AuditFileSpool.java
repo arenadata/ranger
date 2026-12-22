@@ -25,6 +25,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -584,7 +585,9 @@ public class AuditFileSpool implements Runnable {
 
 	private static BufferedWriter openExisting(File file, StandardOpenOption mode) throws IOException {
 		// O_CREAT can reject another user's writable file in a sticky directory.
-		return Files.newBufferedWriter(file.toPath(), Charset.defaultCharset(), StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS);
+		// Match FileWriter's replacement of unpaired surrogates in truncated audit fields.
+		return new BufferedWriter(new OutputStreamWriter(Files.newOutputStream(file.toPath(),
+				StandardOpenOption.WRITE, mode, LinkOption.NOFOLLOW_LINKS), Charset.defaultCharset()));
 	}
 
 	synchronized void saveIndexFile() throws IOException {

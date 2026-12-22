@@ -17,20 +17,30 @@
 package org.apache.ranger.audit.queue;
 
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.ranger.audit.model.AuditEventBase;
+import org.apache.ranger.audit.model.AuditIndexRecord;
+import org.apache.ranger.audit.model.AuthzAuditEvent;
 import org.apache.ranger.audit.provider.DummyAuditProvider;
+import org.apache.ranger.audit.provider.MiscUtil;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.PrivilegedExceptionAction;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Properties;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -160,6 +170,41 @@ public class AuditFileSpoolTest {
             } finally {
                 deleteRecursively(base);
             }
+        }
+    }
+
+    @Test
+    public void testTruncatedSurrogateDoesNotCorruptSpoolBatch() throws Exception {
+        Path base = Files.createTempDirectory("audit-spool-encoding");
+        try {
+            Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwxr-xr-x"));
+            AuditFileSpool spool = initSpool(base, "disabled");
+            String emoji = "\uD83D\uDE00";
+            // The first event rolls into its own file. Keep the truncated field between valid events.
+            List<AuditEventBase> batch = new ArrayList<>();
+            for (String request : Arrays.asList("seed", "first", "cut" + emoji.substring(0, 1), "last", "after1", "after2" + emoji)) {
+                AuthzAuditEvent event = new AuthzAuditEvent();
+                event.setRequestData(request);
+                batch.add(event);
+            }
+            try {
+                spool.stashLogs(batch);
+            } finally {
+                spool.stop();
+            }
+
+            spool.loadIndexFile();
+            List<String> requests = new ArrayList<>();
+            for (AuditIndexRecord record : spool.indexRecords) {
+                for (String line : Files.readAllLines(Paths.get(record.getFilePath()), Charset.defaultCharset())) {
+                    AuthzAuditEvent event = MiscUtil.fromJson(line, AuthzAuditEvent.class);
+                    assertNotNull("Invalid JSON at event " + (requests.size() + 1), event);
+                    requests.add(event.getRequestData());
+                }
+            }
+            assertEquals(Arrays.asList("seed", "first", "cut?", "last", "after1", "after2" + emoji), requests);
+        } finally {
+            deleteRecursively(base);
         }
     }
 
