@@ -338,14 +338,13 @@ public class RangerPluginConfig extends RangerConfiguration {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("==> addAuditResource() URL" + url.getPath());
                 }
+            } else {
+                LOG.warn("No readable audit configuration found (ranger-{}-audit.xml or {}); continuing without these files",
+                        serviceType, RangerConfigConstants.XASECURE_AUDIT_FILE);
             }
 
         } catch (Throwable t) {
-            LOG.warn("Unable to find Audit Config for "  + serviceType + " Auditing not enabled !" );
-
-            if(LOG.isDebugEnabled()) {
-                LOG.debug("Unable to find Audit Config for "  + serviceType + " Auditing not enabled !" + t);
-            }
+            LOG.warn("Unable to load legacy audit configuration for {}", serviceType, t);
         }
 
         if (LOG.isDebugEnabled()) {
