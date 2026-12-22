@@ -55,6 +55,46 @@ public class AuditFileSpoolTest {
         }
     }
 
+    @Test
+    public void testReopenSharedSpoolWithoutChangingArchiveOrIndex() throws Exception {
+        for (String mode : new String[] {"disabled", "pergroup"}) {
+            Path base = Files.createTempDirectory("shared-audit-spool");
+            try {
+                Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwxr-xr-x"));
+                String prefix = "xasecure.audit.destination.solr.batch";
+                Properties props = new Properties();
+                props.setProperty(prefix + "." + AuditFileSpool.PROP_FILE_SPOOL_LOCAL_DIR, base.toString());
+                props.setProperty(prefix + "." + AuditFileSpool.PROP_FILE_SPOOL_SUBDIR_MODE, mode);
+                DummyAuditProvider consumer = new DummyAuditProvider();
+                AuditFileSpool first = new AuditFileSpool(new AuditBatchQueue(consumer), consumer);
+                assertTrue(first.init(props, prefix));
+                first.stop();
+
+                Path archive = first.archiveFolder.toPath();
+                Path index = first.indexFile.toPath();
+                Path done = first.indexDoneFile.toPath();
+                Object archiveTime = Files.getAttribute(archive, "unix:ctime");
+                Object indexTime = Files.getAttribute(index, "unix:ctime");
+                Object doneTime = Files.getAttribute(done, "unix:ctime");
+
+                AuditFileSpool second = new AuditFileSpool(new AuditBatchQueue(consumer), consumer);
+                assertTrue(second.init(props, prefix));
+                try {
+                    assertEquals(archiveTime, Files.getAttribute(archive, "unix:ctime"));
+                    assertEquals(indexTime, Files.getAttribute(index, "unix:ctime"));
+                    assertEquals(doneTime, Files.getAttribute(done, "unix:ctime"));
+                    second.stashLogsString("audit-event");
+                    second.flush();
+                    assertTrue(second.indexFile.length() > 0);
+                } finally {
+                    second.stop();
+                }
+            } finally {
+                deleteRecursively(base);
+            }
+        }
+    }
+
     private static void deleteRecursively(Path path) throws IOException {
         if (path == null || !Files.exists(path)) {
             return;

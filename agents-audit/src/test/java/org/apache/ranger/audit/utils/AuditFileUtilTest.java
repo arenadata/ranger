@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -241,6 +242,29 @@ public class AuditFileUtilTest {
             assertEquals("Directory permissions should be group-scoped", PosixFilePermissions.fromString("rwxrwx---"), Files.getPosixFilePermissions(resolvedPath));
         } finally {
             deleteRecursively(tempBaseDir);
+        }
+    }
+
+    @Test
+    public void testArchiveIsValidatedBeforeChangingPermissions() throws IOException {
+        Path base = Files.createTempDirectory("audit-spool-archive");
+        try {
+            AuditFileUtil.ResolvedDirectory directory = AuditFileUtil.resolveDirectory(base.toString(),
+                    AuditFileUtil.SUBDIR_MODE_DISABLED, AuditFileUtil.parsePermissions("770"), AuditFileUtil.parsePermissions("660"));
+            Path archive = base.resolve("archive");
+            Path target = Files.createDirectory(base.resolve("target"));
+            Files.setPosixFilePermissions(target, AuditFileUtil.parsePermissions("700"));
+            Files.createSymbolicLink(archive, target);
+
+            assertThrows(IOException.class, () -> directory.ensureChildDirectory(archive.toFile()));
+            assertEquals(AuditFileUtil.parsePermissions("700"), Files.getPosixFilePermissions(target));
+
+            Files.delete(archive);
+            directory.ensureChildDirectory(archive.toFile());
+            directory.ensureChildDirectory(archive.toFile());
+            assertEquals(AuditFileUtil.parsePermissions("770"), Files.getPosixFilePermissions(archive));
+        } finally {
+            deleteRecursively(base);
         }
     }
 
