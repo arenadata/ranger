@@ -123,6 +123,14 @@ public class RangerRESTClient {
 		mSslConfigFileName = sslConfigFileName;
 		configuredURLs     = StringUtil.getURLs(mUrl);
 
+		if (configuredURLs.isEmpty()) {
+			String message = "At least one Ranger Admin URL is required";
+			if (config instanceof RangerPluginConfig) {
+				message += ". Set " + ((RangerPluginConfig) config).getPropertyPrefix() + ".policy.rest.url";
+			}
+			throw new IllegalArgumentException(message);
+		}
+
 		setLastKnownActiveUrlIndex((new Random()).nextInt(getConfiguredURLs().size()));
 
 		init(config);
@@ -778,7 +786,7 @@ public class RangerRESTClient {
 	}
 
 	protected boolean shouldRetry(String currentUrl, int index, int retryAttemptCount, Exception ex) throws Exception {
-		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl + ". Error: " + ex.getMessage());
+		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl, ex);
 
 		boolean isLastUrl = index == (configuredURLs.size() - 1);
 

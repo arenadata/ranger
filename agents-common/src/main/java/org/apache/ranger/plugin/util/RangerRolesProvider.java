@@ -30,15 +30,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.Reader;
 import java.io.Writer;
-import java.nio.file.Files;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Date;
 import java.util.HashSet;
-import java.util.Set;
 
 
 public class RangerRolesProvider {
@@ -54,7 +49,6 @@ public class RangerRolesProvider {
 	private final String			cacheFileNamePrefix;
 	private final String            cacheDir;
 	private final RangerLocalDirectory.ResolvedDirectory cacheDirectory;
-	private final Set<PosixFilePermission> cacheFilePerms;
 	private final boolean           disableCacheIfServiceNotFound;
 
 	private long	lastActivationTimeInMillis;
@@ -91,7 +85,6 @@ public class RangerRolesProvider {
 				FileUtils.parsePermissions(cacheFilePermsString));
 		this.cacheFileName  = cacheFilename;
 		this.cacheDir       = this.cacheDirectory.getPath();
-		this.cacheFilePerms = this.cacheDirectory.getFilePermissions();
 
 		if (LOG.isDebugEnabled()) {
 			LOG.debug("<== RangerRolesProvider(serviceName=" + serviceName + ").RangerRolesProvider()");
@@ -328,11 +321,7 @@ public class RangerRolesProvider {
 				Writer writer = null;
 
 				try {
-					if (!cacheFile.exists()) {
-						Files.createFile(cacheFile.toPath(), PosixFilePermissions.asFileAttribute(this.cacheFilePerms));
-					}
-					cacheDirectory.secureFile(cacheFile);
-					writer = new FileWriter(cacheFile);
+					writer = cacheDirectory.newCacheWriter(cacheFile);
 					JsonUtils.objectToWriter(writer, roles);
 		        } catch (Exception excp) {
 					LOG.error("failed to save roles to cache file '" + cacheFile.getAbsolutePath() + "'", excp);
