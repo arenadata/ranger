@@ -123,6 +123,14 @@ public class RangerRESTClient {
 		mSslConfigFileName = sslConfigFileName;
 		configuredURLs     = StringUtil.getURLs(mUrl);
 
+		if (configuredURLs.isEmpty()) {
+			String message = "At least one Ranger Admin URL is required";
+			if (config instanceof RangerPluginConfig) {
+				message += ". Set " + ((RangerPluginConfig) config).getPropertyPrefix() + ".policy.rest.url";
+			}
+			throw new IllegalArgumentException(message);
+		}
+
 		setLastKnownActiveUrlIndex((new Random()).nextInt(getConfiguredURLs().size()));
 
 		init(config);
