@@ -47,12 +47,9 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.Reader;
 import java.io.Writer;
-import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -86,7 +83,6 @@ public class RangerTagEnricher extends RangerAbstractContextEnricher {
 	private boolean                            dedupStrings                  = true;
 	private Timer                              tagDownloadTimer;
 	private RangerServiceDefHelper             serviceDefHelper;
-	private Set<PosixFilePermission> cacheFilePerms;
 
 	private final BlockingQueue<DownloadTrigger> tagDownloadQueue = new LinkedBlockingQueue<>();
 	private final RangerReadWriteLock            lock             = new RangerReadWriteLock(false);
@@ -143,7 +139,6 @@ public class RangerTagEnricher extends RangerAbstractContextEnricher {
 				cacheFilename = cacheFilename.replace(File.separatorChar,  '_');
 				cacheFilename = cacheFilename.replace(File.pathSeparatorChar,  '_');
 
-				this.cacheFilePerms = cacheDirectory.getFilePermissions();
 				String cacheFile = cacheDirectory.getPath() == null ? null : (cacheDirectory.getPath() + File.separator + cacheFilename);
 
 				createLock();
@@ -155,7 +150,7 @@ public class RangerTagEnricher extends RangerAbstractContextEnricher {
 				tagRetriever.setPluginContext(getPluginContext());
 				tagRetriever.init(enricherDef.getEnricherOptions());
 
-				tagRefresher = new RangerTagRefresher(tagRetriever, this, -1L, tagDownloadQueue, cacheDirectory, cacheFile, cacheFilePerms);
+				tagRefresher = new RangerTagRefresher(tagRetriever, this, -1L, tagDownloadQueue, cacheDirectory, cacheFile);
 				LOG.info("Created RangerTagRefresher Thread(" + tagRefresher.getName() + ")");
 
 				try {
@@ -891,19 +886,17 @@ public class RangerTagEnricher extends RangerAbstractContextEnricher {
 		private long lastKnownVersion;
 		private final BlockingQueue<DownloadTrigger> tagDownloadQueue;
 		private long lastActivationTimeInMillis;
-		private final  Set<PosixFilePermission> filePermissions;
 		private final RangerLocalDirectory.ResolvedDirectory cacheDirectory;
 		private final String cacheFile;
 		private boolean      hasProvidedTagsToReceiver;
 
-		RangerTagRefresher(RangerTagRetriever tagRetriever, RangerTagEnricher tagEnricher, long lastKnownVersion, BlockingQueue<DownloadTrigger> tagDownloadQueue, RangerLocalDirectory.ResolvedDirectory cacheDirectory, String cacheFile, Set<PosixFilePermission> filePermissions) {
+		RangerTagRefresher(RangerTagRetriever tagRetriever, RangerTagEnricher tagEnricher, long lastKnownVersion, BlockingQueue<DownloadTrigger> tagDownloadQueue, RangerLocalDirectory.ResolvedDirectory cacheDirectory, String cacheFile) {
 			this.tagRetriever = tagRetriever;
 			this.tagEnricher = tagEnricher;
 			this.lastKnownVersion = lastKnownVersion;
 			this.tagDownloadQueue = tagDownloadQueue;
 			this.cacheDirectory = cacheDirectory;
 			this.cacheFile = cacheFile;
-			this.filePermissions = filePermissions;
 			setName("RangerTagRefresher(serviceName=" + tagRetriever.getServiceName() + ")-" + getId());
 		}
 
@@ -1129,11 +1122,7 @@ public class RangerTagEnricher extends RangerAbstractContextEnricher {
 
 					try {
 						cacheDirectory.ensureDirectory();
-						if (!cacheFile.exists()) {
-							Files.createFile(cacheFile.toPath(), PosixFilePermissions.asFileAttribute(this.filePermissions));
-						}
-						cacheDirectory.secureFile(cacheFile);
-						writer = new FileWriter(cacheFile);
+						writer = cacheDirectory.newCacheWriter(cacheFile);
 						JsonUtils.objectToWriter(writer, serviceTags);
 					} catch (Exception excp) {
 						LOG.error("failed to save service-tags to cache file '" + cacheFile.getAbsolutePath() + "'", excp);

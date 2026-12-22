@@ -75,7 +75,7 @@ public class RangerConfiguration extends Configuration {
 		return getProps();
 	}
 
-	private URL getFileLocation(String fileName) {
+	URL getFileLocation(String fileName) {
 		URL lurl = null;
 		if (!StringUtils.isEmpty(fileName)) {
 			lurl = RangerConfiguration.class.getClassLoader().getResource(fileName);

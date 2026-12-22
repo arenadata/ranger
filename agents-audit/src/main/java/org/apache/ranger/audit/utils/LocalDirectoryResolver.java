@@ -31,6 +31,7 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashSet;
 import java.util.Set;
 
 public final class LocalDirectoryResolver {
@@ -223,16 +224,21 @@ public final class LocalDirectoryResolver {
 
             Path childDirectory = directory.toPath();
 
-            if (!Files.exists(childDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.notExists(childDirectory, LinkOption.NOFOLLOW_LINKS)) {
+                Path parent = childDirectory.getParent();
+                if (parent != null && Files.notExists(parent)) {
+                    Files.createDirectories(parent, PosixFilePermissions.asFileAttribute(dirPermissions));
+                }
+
                 try {
-                    Files.createDirectories(childDirectory, PosixFilePermissions.asFileAttribute(dirPermissions));
+                    Files.createDirectory(childDirectory, PosixFilePermissions.asFileAttribute(dirPermissions));
+                    setGroupOwner(childDirectory, expectedGroup);
+                    Files.setAttribute(childDirectory, "posix:permissions", dirPermissions, LinkOption.NOFOLLOW_LINKS);
                 } catch (FileAlreadyExistsException ignored) {
-                    // Another local process can create the same child directory concurrently.
+                    // Only the creator may set permissions on a shared archive.
                 }
             }
 
-            setGroupOwner(childDirectory, expectedGroup);
-            Files.setPosixFilePermissions(childDirectory, dirPermissions);
             validateDirectoryAfterConcurrentCreate(childDirectory, dirPermissions, expectedOwner, expectedGroup, directoryLabel, ownershipLabel);
         }
 
@@ -243,10 +249,40 @@ public final class LocalDirectoryResolver {
 
             Path secureFile = file.toPath();
 
-            validateFile(secureFile, null, null, null, "File", ownershipLabel);
-            setGroupOwner(secureFile, expectedGroup);
-            Files.setPosixFilePermissions(secureFile, filePermissions);
+            PosixFileAttributes attrs = validateFile(secureFile, null, expectedOwner, null, "File", ownershipLabel);
+
+            // A different member of the group can write the index but cannot chmod or chgrp it.
+            if (expectedGroup != null && (attrs == null || !expectedGroup.equals(attrs.group().getName()))) {
+                setGroupOwner(secureFile, expectedGroup);
+            }
+            if (attrs == null || !attrs.permissions().equals(filePermissions)) {
+                Files.setAttribute(secureFile, "posix:permissions", filePermissions, LinkOption.NOFOLLOW_LINKS);
+            }
             validateFile(secureFile, filePermissions, expectedOwner, expectedGroup, "File", ownershipLabel);
+        }
+
+        public void prepareExistingCacheFile(Path file) throws IOException {
+            Set<PosixFilePermission> required = expectedGroup == null ? null : filePermissions;
+            PosixFileAttributes attrs = validateFile(file, required, expectedOwner, expectedGroup, "File", ownershipLabel);
+
+            if (attrs == null || attrs.permissions().equals(filePermissions)) {
+                return;
+            }
+
+            Set<PosixFilePermission> permissions = filePermissions;
+            if (expectedOwner == null) {
+                // In disabled mode never widen a shared cache or chmod another user's file.
+                if (filePermissions.containsAll(attrs.permissions())) {
+                    return;
+                }
+                if (!attrs.owner().getName().equals(getCurrentProcessUser("cache"))) {
+                    throw new IOException("Unsafe permissions on shared cache file " + file + ": " + attrs.permissions());
+                }
+                permissions = new HashSet<>(attrs.permissions());
+                permissions.retainAll(filePermissions);
+            }
+            Files.setAttribute(file, "posix:permissions", permissions, LinkOption.NOFOLLOW_LINKS);
+            validateFile(file, permissions, expectedOwner, null, "File", ownershipLabel);
         }
 
         private void ensureBaseDirectory() throws IOException {
@@ -297,7 +333,7 @@ public final class LocalDirectoryResolver {
             }
         }
 
-        private void validateFile(Path file, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {
+        private PosixFileAttributes validateFile(Path file, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {
             if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException(label + " is not a regular file: " + file);
             }
@@ -318,7 +354,11 @@ public final class LocalDirectoryResolver {
                 if (expectedGroup != null && !StringUtils.equals(attrs.group().getName(), expectedGroup)) {
                     throw new IOException("Unexpected group on " + ownershipLabel + " " + file + ": expected " + expectedGroup + ", actual " + attrs.group().getName());
                 }
+
+                return attrs;
             }
+
+            return null;
         }
 
         private void validateDirectoryAfterConcurrentCreate(Path directory, Set<PosixFilePermission> expectedPermissions, String expectedOwner, String expectedGroup, String label, String ownershipLabel) throws IOException {

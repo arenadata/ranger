@@ -122,6 +122,13 @@ public class RangerAdminJersey2RESTClient extends AbstractRangerAdminClient {
 		rangerAdminCookieName = config.get(configPropertyPrefix + ".policy.rest.client.session.cookie.name", RangerCommonConstants.DEFAULT_COOKIE_NAME);
 
 		configURLs = StringUtil.getURLs(tmpUrl);
+		if (configURLs.isEmpty()) {
+			throw new IllegalArgumentException("At least one Ranger Admin URL is required. Set " + configPropertyPrefix + ".policy.rest.url");
+		}
+		if (StringUtils.isBlank(serviceName)) {
+			throw new IllegalArgumentException("Ranger service name is required. Set " + configPropertyPrefix + ".service.name");
+		}
+
 		this.lastKnownActiveUrlIndex = new Random().nextInt(configURLs.size());
 		String url = configURLs.get(this.lastKnownActiveUrlIndex);
 		_isSSL = isSsl(url);
@@ -1134,7 +1141,7 @@ public class RangerAdminJersey2RESTClient extends AbstractRangerAdminClient {
 	}
 
 	protected boolean shouldRetry(String currentUrl, int index, int retryAttemptCount, ProcessingException ex) {
-		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl + ". Error: " + ex.getMessage());
+		LOG.warn("Failed to communicate with Ranger Admin. URL: " + currentUrl, ex);
 
 		boolean isLastUrl = index == (configURLs.size() - 1);
 
