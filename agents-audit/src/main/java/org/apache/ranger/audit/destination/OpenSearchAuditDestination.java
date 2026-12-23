@@ -561,212 +561,82 @@ public class OpenSearchAuditDestination extends AuditDestination {
     }
 
     /**
-     * Parses a _bulk API response. OpenSearch 2.0+ items no longer carry the
-     * "_type" field (unlike OpenSearch 1.x/Elasticsearch), which made the
-     * RestHighLevelClient BulkItemResponse parser fail; this parser only relies
-     * on "status" and "error" and is compatible with both layouts.
-     */
-    static BulkResult parseBulkResponse(String responseBody) throws java.io.IOException {
-        JsonNode root;
-
-        // a strict read: trailing content after the JSON document means the
-        // body was mangled in transit and cannot be trusted
-        try (JsonParser parser = MAPPER.getFactory().createParser(responseBody)) {
-            root = parser.readValueAsTree();
-
-            if (parser.nextToken() != null) {
-                throw new java.io.IOException("trailing content after the bulk response JSON");
-            }
-        }
-
-        if (!root.isObject()) {
-            throw new java.io.IOException("bulk response is not a JSON object");
-        }
-
-        // the errors flag must be a strict boolean false to count as success:
-        // a missing field (e.g. a truncated response from a proxy) or a
-        // non-boolean value ("true"/"false" strings) fails safe
-        JsonNode errorsNode = root.get("errors");
-
-        if (errorsNode == null || !errorsNode.isBoolean()) {
-            throw new java.io.IOException("bulk response is missing the boolean errors flag");
-        }
-
-        boolean hasErrors = !errorsNode.booleanValue();
-        JsonNode items    = root.get("items");
-
-        if (items == null || !items.isArray()) {
-            throw new java.io.IOException("bulk response items is not a JSON array");
-        }
-
-        BulkResult result = new BulkResult(hasErrors);
-
-        for (JsonNode item : items) {
-            // exactly one action per item: anything else means the body was
-            // mangled in transit and the whole response cannot be trusted
-            if (!item.isObject() || item.size() != 1) {
-                throw new java.io.IOException("bulk response item is not a single-action object");
-            }
-
-            JsonNode action     = item.elements().next();
-            JsonNode statusNode = action.get("status");
-
-            if (!action.isObject() || statusNode == null || !statusNode.isInt()) {
-                throw new java.io.IOException("bulk response item is missing an integer status");
-            }
-
-            int    status    = statusNode.asInt();
-            JsonNode errorNode = action.get("error");
-            String   error     = null;
-
-            if (errorNode != null && !errorNode.isNull()) {
-                error = errorNode.path("reason").asText(null);
-
-                if (error == null) {
-                    error = errorNode.path("type").asText(null);
-                }
-
-                if (error == null) {
-                    error = errorNode.asText("unknown error");
-                }
-            }
-
-            if (error == null && status >= 400) {
-                error = "HTTP " + status;
-            }
-
-            result.addItem(new BulkItemResult(status, error));
-        }
-
-        return result;
-    }
-
-    static final class BulkResult {
-        private final boolean                errors;
-        private final List<BulkItemResult> items = new ArrayList<>();
-
-        BulkResult(boolean errors) {
-            this.errors = errors;
-        }
-
-        boolean hasErrors() {
-            return errors;
-        }
-
-        List<BulkItemResult> getItems() {
-            return items;
-        }
-
-        void addItem(BulkItemResult item) {
-            items.add(item);
-        }
-    }
-
-    static final class BulkItemResult {
-        private final int    status;
-        private final String error;
-
-        BulkItemResult(int status, String error) {
-            this.status = status;
-            this.error  = error;
-        }
-
-        boolean isFailed() {
-            return error != null || status >= 400;
-        }
-
-        String getError() {
-            return error;
-        }
-    }
-
-    /**
-     * Applies the strict bulk-confirmation contract: the batch counts as delivered
-     * only when the response carries exactly one explicitly-acknowledged item per
-     * action with no failures. Transient server failures (429 backpressure, 5xx)
-     * and structurally unknown responses defer the whole batch for retry; other
-     * item failures are accounted per item and the batch position advances.
+     * Acknowledges a bulk request only when every action is explicitly successful.
+     * Any item-level error defers the whole batch: the existing audit queue owns
+     * the retry/drop policy, and stable event ids keep a replay idempotent.
      */
     boolean handleBulkResponse(String responseBody, List<? extends AuditEventBase> eventList) {
-        BulkResult result;
-
         try {
-            result = parseBulkResponse(responseBody);
+            JsonNode root;
+
+            // a strict read: trailing content after the JSON document means the
+            // body was mangled in transit and cannot be trusted
+            try (JsonParser parser = MAPPER.getFactory().createParser(responseBody)) {
+                parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+                root = parser.readValueAsTree();
+
+                if (parser.nextToken() != null) {
+                    throw new java.io.IOException("trailing content after the bulk response JSON");
+                }
+            }
+
+            if (root == null || !root.isObject()) {
+                throw new java.io.IOException("bulk response is not a JSON object");
+            }
+
+            JsonNode errorsNode = root.get("errors");
+            JsonNode items      = root.get("items");
+
+            if (errorsNode == null || !errorsNode.isBoolean()) {
+                throw new java.io.IOException("bulk response is missing the boolean errors flag");
+            }
+
+            if (items == null || !items.isArray()) {
+                throw new java.io.IOException("bulk response items is not a JSON array");
+            }
+
+            if (items.size() != eventList.size()) {
+                throw new java.io.IOException("bulk response carries " + items.size()
+                                              + " items for " + eventList.size() + " events");
+            }
+
+            boolean acknowledged = !errorsNode.booleanValue();
+
+            if (acknowledged) {
+                for (JsonNode item : items) {
+                    if (!item.isObject() || item.size() != 1 || !item.has("index")) {
+                        acknowledged = false;
+                        break;
+                    }
+
+                    JsonNode action     = item.get("index");
+                    JsonNode statusNode = action.get("status");
+                    JsonNode errorNode  = action.get("error");
+                    int      status     = statusNode != null && statusNode.isInt() ? statusNode.asInt() : 0;
+
+                    if (!action.isObject() || status < 200 || status >= 300
+                            || (errorNode != null && !errorNode.isNull())) {
+                        acknowledged = false;
+                        break;
+                    }
+                }
+            }
+
+            if (acknowledged) {
+                addSuccessCount(eventList.size());
+
+                return true;
+            }
         } catch (Exception parseEx) {
             addDeferredCount(eventList.size());
-            logError("Failed to parse OpenSearch bulk response", parseEx);
+            logError("Failed to validate OpenSearch bulk response", parseEx);
 
             return false;
         }
 
-        List<BulkItemResult> items = result.getItems();
+        addDeferredCount(eventList.size());
+        logError("OpenSearch bulk response did not acknowledge every item: deferring the batch", (Object) null);
 
-        // structural validation: a response that does not carry exactly one
-        // explicitly-acknowledged item per action leaves the outcome unknown, and
-        // neither direction may advance the delivery position
-        if (items.size() != eventList.size()) {
-            addDeferredCount(eventList.size());
-            logError("OpenSearch bulk response carries " + items.size()
-                             + " items for " + eventList.size() + " events: deferring the batch", (Object) null);
-
-            return false;
-        }
-
-        for (BulkItemResult itemResult : items) {
-            if (itemResult.status <= 0) {
-                addDeferredCount(eventList.size());
-                logError("OpenSearch bulk response has an item without an explicit status: deferring the batch", (Object) null);
-
-                return false;
-            }
-        }
-
-        // 429 is OpenSearch backpressure and 5xx is a transient server failure:
-        // either way the whole batch defers and the queue retries it (deterministic
-        // event ids make the replay safe). Accounting these as permanent failures
-        // would drop events exactly under load, when durability matters most
-        for (BulkItemResult itemResult : items) {
-            if (isRetryableStatus(itemResult.status)) {
-                addDeferredCount(eventList.size());
-                logError("OpenSearch bulk response has retryable items (HTTP " + itemResult.status
-                                 + "): deferring the batch for retry", (Object) null);
-
-                return false;
-            }
-        }
-
-        if (!result.hasErrors()) {
-            addSuccessCount(eventList.size());
-
-            return true;
-        }
-
-        // permanent item failures (mapping violations and similar): accounted
-        // per item and the batch position advances - retrying them would never
-        // succeed, and holding the spool position would wedge every audit
-        // behind them
-        for (int i = 0; i < items.size(); i++) {
-            AuditEventBase event      = eventList.get(i);
-            BulkItemResult itemResult = items.get(i);
-
-            if (itemResult.isFailed()) {
-                addFailedCount(1);
-                logFailedEvent(java.util.Collections.singletonList(event), itemResult.getError());
-            } else {
-                addSuccessCount(1);
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Transient server-side statuses that justify replaying the whole batch: 429
-     * backpressure and the 5xx family (the same list the Elasticsearch exporter
-     * uses for document-level retries). 4xx failures need the document or mapping
-     * changed before a replay can help, so they are permanent here.
-     */
-    static boolean isRetryableStatus(int status) {
-        return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+        return false;
     }
 }

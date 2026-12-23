@@ -39,7 +39,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.fail;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class OpenSearchAuditDestinationTest {
@@ -71,47 +70,78 @@ public class OpenSearchAuditDestinationTest {
     }
 
     @Test
-    public void testHandleBulkResponseAllPermanentFailuresAdvanceTheBatch() {
+    public void testHandleBulkResponseAllPermanentFailuresDeferTheBatch() {
         OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
         String body = "{\"took\":1,\"errors\":true,\"items\":["
                       + "{\"index\":{\"status\":400,\"error\":{\"type\":\"illegal_argument_exception\",\"reason\":\"bad mapping\"}}},"
                       + "{\"index\":{\"status\":404,\"error\":{\"type\":\"index_not_found\",\"reason\":\"no index\"}}}]}";
 
-        assertTrue("a batch with only permanent failures must advance the delivery position - "
-                   + "retrying it can never succeed and would wedge the spool",
-                   dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertFalse("permanent item failures must not be acknowledged as a delivered batch",
+                    dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertEquals(0, dest.getTotalSuccessCount());
+        assertEquals(0, dest.getTotalFailedCount());
+        assertEquals(2, dest.getTotalDeferredCount());
     }
 
     @Test
-    public void testParseBulkResponseRejectsItemsObject() {
+    public void testHandleBulkResponseRejectsItemsObject() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
         String body = "{\"took\":1,\"errors\":false,\"items\":{\"index\":{\"status\":201}}}";
 
-        assertThrows(java.io.IOException.class,
-                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+        assertFalse(dest.handleBulkResponse(body, createEvents("a")));
     }
 
     @Test
-    public void testParseBulkResponseRejectsTrailingContent() {
+    public void testHandleBulkResponseRejectsTrailingContent() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
         String body = "{\"took\":1,\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}{\"again\":1}";
 
-        assertThrows(java.io.IOException.class,
-                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+        assertFalse(dest.handleBulkResponse(body, createEvents("a")));
     }
 
     @Test
-    public void testParseBulkResponseRejectsMissingErrorsFlag() {
-        String body = "{\"took\":1,\"items\":[{\"index\":{\"status\":201}}]}";
+    public void testHandleBulkResponseRejectsDuplicateErrorsKey() {
+        String body = "{\"errors\":true,\"errors\":false,\"items\":[{\"index\":{\"status\":201}}]}";
 
-        assertThrows(java.io.IOException.class,
-                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+        assertBatchDeferred(new OpenSearchAuditDestination(), body, "a");
     }
 
     @Test
-    public void testParseBulkResponseRejectsTwoActionItem() {
+    public void testHandleBulkResponseRejectsDuplicateIndexKey() {
+        String body = "{\"errors\":false,\"items\":[{\"index\":{\"status\":400},\"index\":{\"status\":201}}]}";
+
+        assertBatchDeferred(new OpenSearchAuditDestination(), body, "a");
+    }
+
+    @Test
+    public void testHandleBulkResponseRejectsDuplicateStatusKey() {
+        String body = "{\"errors\":false,\"items\":[{\"index\":{\"status\":400,\"status\":201}}]}";
+
+        assertBatchDeferred(new OpenSearchAuditDestination(), body, "a");
+    }
+
+    @Test
+    public void testHandleBulkResponseRejectsTwoActionItem() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
         String body = "{\"took\":1,\"errors\":false,\"items\":[{\"index\":{\"status\":201},\"delete\":{\"status\":429}}]}";
 
-        assertThrows(java.io.IOException.class,
-                     () -> OpenSearchAuditDestination.parseBulkResponse(body));
+        assertFalse(dest.handleBulkResponse(body, createEvents("a")));
+    }
+
+    @Test
+    public void testHandleBulkResponseRejectsWrongAction() {
+        String body = "{\"errors\":false,\"items\":[{\"delete\":{\"status\":200}}]}";
+
+        assertBatchDeferred(new OpenSearchAuditDestination(), body, "a");
+    }
+
+    @Test
+    public void testHandleBulkResponseRejectsNon2xxStatusesWithoutErrorField() {
+        for (int status : new int[] {199, 300, 400}) {
+            String body = "{\"errors\":false,\"items\":[{\"index\":{\"status\":" + status + "}}]}";
+
+            assertBatchDeferred(new OpenSearchAuditDestination(), body, "a");
+        }
     }
 
     private static AuthzAuditEvent createEvent(String eventId) {
@@ -135,6 +165,13 @@ public class OpenSearchAuditDestinationTest {
         }
 
         return events;
+    }
+
+    private static void assertBatchDeferred(OpenSearchAuditDestination dest, String body, String... eventIds) {
+        assertFalse(body, dest.handleBulkResponse(body, createEvents(eventIds)));
+        assertEquals(0, dest.getTotalSuccessCount());
+        assertEquals(0, dest.getTotalFailedCount());
+        assertEquals(eventIds.length, dest.getTotalDeferredCount());
     }
 
     @Test
@@ -164,14 +201,51 @@ public class OpenSearchAuditDestinationTest {
                       "{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}";
 
         assertTrue(dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertEquals(2, dest.getTotalSuccessCount());
+        assertEquals(0, dest.getTotalFailedCount());
+        assertEquals(0, dest.getTotalDeferredCount());
+    }
+
+    @Test
+    public void testHandleBulkResponseErrorsTrueWithSuccessfulItemsIsNotConfirmed() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
+        String body = "{\"took\":1,\"errors\":true,\"items\":["
+                      + "{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}";
+
+        assertFalse("the top-level errors flag must not be inverted or ignored",
+                    dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertEquals(0, dest.getTotalSuccessCount());
+        assertEquals(2, dest.getTotalDeferredCount());
+    }
+
+    @Test
+    public void testHandleBulkResponseContradictoryErrorsFalseWith400IsNotConfirmed() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
+        String body = "{\"took\":1,\"errors\":false,\"items\":["
+                      + "{\"index\":{\"status\":201}},"
+                      + "{\"index\":{\"status\":400,\"error\":{\"reason\":\"bad mapping\"}}}]}";
+
+        assertFalse("a non-2xx item must not be acknowledged even when errors is false",
+                    dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertEquals(0, dest.getTotalSuccessCount());
+        assertEquals(2, dest.getTotalDeferredCount());
+    }
+
+    @Test
+    public void testHandleBulkResponseSuccessfulStatusWithErrorIsNotConfirmed() {
+        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
+        String body = "{\"took\":1,\"errors\":false,\"items\":["
+                      + "{\"index\":{\"status\":201,\"error\":{\"reason\":\"unexpected\"}}}]}";
+
+        assertFalse(dest.handleBulkResponse(body, createEvents("a")));
     }
 
     @Test
     public void testHandleBulkResponseMissingErrorsFieldIsNotConfirmed() {
         OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
+        String body = "{\"items\":[{\"index\":{\"status\":201}},{\"index\":{\"status\":201}}]}";
 
-        assertFalse("body without errors field must not confirm the batch",
-                    dest.handleBulkResponse("{}", createEvents("a", "b")));
+        assertBatchDeferred(dest, body, "a", "b");
     }
 
     @Test
@@ -201,7 +275,7 @@ public class OpenSearchAuditDestinationTest {
                       "{\"index\":{\"status\":201}}," +
                       "{\"index\":{\"status\":429,\"error\":{\"type\":\"es_rejected_execution_exception\",\"reason\":\"rejected\"}}}]}";
 
-        assertFalse("429 is backpressure: the batch must defer and retry, not drop the 429 item",
+        assertFalse("429 must leave the batch unacknowledged for the existing queue to handle",
                     dest.handleBulkResponse(body, createEvents("a", "b")));
     }
 
@@ -251,14 +325,17 @@ public class OpenSearchAuditDestinationTest {
     }
 
     @Test
-    public void testHandleBulkResponseItemErrorsPartialSuccess() {
+    public void testHandleBulkResponseItemErrorsDeferWholeBatch() {
         OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
-        String body = "{\"took\":1,\"errors\":true,\"items\":[" +
-                      "{\"index\":{\"status\":201}}," +
-                      "{\"index\":{\"status\":400,\"error\":{\"type\":\"illegal_argument_exception\",\"reason\":\"bad mapping\"}}}]}";
+        String body = "{\"took\":1,\"errors\":true,\"items\":["
+                      + "{\"index\":{\"status\":201}},"
+                      + "{\"index\":{\"status\":400,\"error\":{\"type\":\"illegal_argument_exception\",\"reason\":\"bad mapping\"}}}]}";
 
-        assertTrue("a permanent item failure is accounted per item; the batch position advances",
-                   dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertFalse("a partial item failure must defer the whole batch for the existing queue to handle",
+                    dest.handleBulkResponse(body, createEvents("a", "b")));
+        assertEquals(0, dest.getTotalSuccessCount());
+        assertEquals(0, dest.getTotalFailedCount());
+        assertEquals(2, dest.getTotalDeferredCount());
     }
 
     @Test
@@ -273,9 +350,7 @@ public class OpenSearchAuditDestinationTest {
 
     @Test
     public void testHandleBulkResponseMalformedBodyIsDeferred() {
-        OpenSearchAuditDestination dest = new OpenSearchAuditDestination();
-
-        assertFalse(dest.handleBulkResponse("not-json", createEvents("a", "b")));
+        assertBatchDeferred(new OpenSearchAuditDestination(), "not-json", "a", "b");
     }
 
     @Test
