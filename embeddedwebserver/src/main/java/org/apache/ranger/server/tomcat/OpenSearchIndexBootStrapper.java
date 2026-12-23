@@ -54,6 +54,24 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private static final String CONFIG_SHARDS     = CONFIG_PREFIX + ".no.shards";
     private static final String CONFIG_REPLICAS   = CONFIG_PREFIX + ".no.replica";
     private static final String CONFIG_MAX_RETRY  = CONFIG_PREFIX + ".max.retry";
+    private static final String CONFIG_AUTH_TYPE  = CONFIG_PREFIX + ".authentication.type";
+    private static final String CONFIG_KRB_PRINCIPAL = CONFIG_PREFIX + ".kerberos.principal";
+    private static final String CONFIG_KRB_KEYTAB    = CONFIG_PREFIX + ".kerberos.keytab";
+    private static final String CONFIG_KRB_STRIP_PORT   = CONFIG_PREFIX + ".kerberos.strip.port";
+    private static final String CONFIG_KRB_USE_CANONICAL = CONFIG_PREFIX + ".kerberos.use.canonical.hostname";
+
+    private static final String AUTH_TYPE_KERBEROS = "kerberos";
+
+    /**
+     * A permanent bootstrap configuration problem (unknown auth type or
+     * incomplete Kerberos credentials): retrying cannot fix it,
+     * so the thread exits immediately instead of spinning until maxRetry.
+     */
+    private static class BootstrapConfigurationException extends RuntimeException {
+        BootstrapConfigurationException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
     private static final String SCHEMA_FILE_NAME  = "ranger_opensearch_schema.json";
 
     private volatile RestClient client;
@@ -62,11 +80,16 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private String  protocol;
     private String  user;
     private String  password;
+    private String  authType;
+    private String  kerberosPrincipal;
+    private String  kerberosKeytab;
+    private boolean kerberosStripPort           = true;
+    private boolean kerberosUseCanonicalHostname = true;
     private int     port;
-    private int     noOfShards;
-    private int     noOfReplicas;
-    private int     maxRetry;
-    private long    timeInterval;
+    private volatile int  noOfShards;
+    private volatile int  noOfReplicas;
+    private volatile int  maxRetry;
+    private volatile long timeInterval;
 
     @Override
     public void run() {
@@ -82,39 +105,66 @@ public class OpenSearchIndexBootStrapper extends Thread {
 
         int retryCounter = 0;
 
-        while (maxRetry == -1 || retryCounter < maxRetry) {
-            retryCounter++;
+        try {
+            while (maxRetry == -1 || retryCounter < maxRetry) {
+                retryCounter++;
 
-            try {
-                LOG.info("Trying to acquire OpenSearch connection");
+                try {
+                    LOG.info("Trying to acquire OpenSearch connection");
 
-                connect();
+                    connect();
 
-                if (client == null) {
-                    logErrorAndWait(retryCounter, "Failed to create OpenSearch client");
+                    if (client == null) {
+                        logErrorAndWait(retryCounter, "Failed to create OpenSearch client");
 
-                    continue;
-                }
+                        continue;
+                    }
 
-                LOG.info("Connection to OpenSearch established successfully");
+                    LOG.info("Connection to OpenSearch established successfully");
 
-                if (indexExists()) {
-                    LOG.info("Index '" + index + "' already exists. Bootstrap complete.");
+                    if (indexExists()) {
+                        LOG.info("Index '" + index + "' already exists. Bootstrap complete.");
+
+                        return;
+                    }
+
+                    createIndex();
+
+                    LOG.info("Index '" + index + "' created successfully.");
 
                     return;
+                } catch (BootstrapConfigurationException e) {
+                    // a misconfiguration never heals by waiting: exit immediately
+                    // instead of spinning until maxRetry
+                    LOG.log(java.util.logging.Level.SEVERE, "OpenSearch index bootstrap configuration error: aborting", e);
+
+                    return;
+                } catch (Exception e) {
+                    if (maxRetry != -1 && retryCounter >= maxRetry) {
+                        // the last attempt carries the full exception for triage
+                        LOG.log(java.util.logging.Level.SEVERE, "OpenSearch index bootstrap attempt " + retryCounter + " failed", e);
+                    } else {
+                        logErrorAndWait(retryCounter, e.getMessage());
+                    }
                 }
+            }
 
-                createIndex();
+            LOG.severe("OpenSearch index bootstrap failed after " + retryCounter + " attempts.");
+        } finally {
+            closeClient();
+        }
+    }
 
-                LOG.info("Index '" + index + "' created successfully.");
-
-                return;
+    private synchronized void closeClient() {
+        if (client != null) {
+            try {
+                client.close();
             } catch (Exception e) {
-                logErrorAndWait(retryCounter, e.getMessage());
+                LOG.log(java.util.logging.Level.SEVERE, "Error closing the bootstrap OpenSearch client", e);
+            } finally {
+                client = null;
             }
         }
-
-        LOG.severe("OpenSearch index bootstrap failed after " + retryCounter + " attempts.");
     }
 
     private void readConfig() {
@@ -128,6 +178,11 @@ public class OpenSearchIndexBootStrapper extends Thread {
         noOfReplicas = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_REPLICAS, "1"));
         maxRetry     = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_MAX_RETRY, "30"));
         timeInterval = Long.parseLong(EmbeddedServerUtil.getConfig(CONFIG_INTERVAL, "60000"));
+        authType          = EmbeddedServerUtil.getConfig(CONFIG_AUTH_TYPE, "");
+        kerberosPrincipal = EmbeddedServerUtil.getConfig(CONFIG_KRB_PRINCIPAL, "");
+        kerberosKeytab    = EmbeddedServerUtil.getConfig(CONFIG_KRB_KEYTAB, "");
+        kerberosStripPort            = Boolean.parseBoolean(EmbeddedServerUtil.getConfig(CONFIG_KRB_STRIP_PORT, "true"));
+        kerberosUseCanonicalHostname = Boolean.parseBoolean(EmbeddedServerUtil.getConfig(CONFIG_KRB_USE_CANONICAL, "true"));
     }
 
     private void connect() {
@@ -139,11 +194,78 @@ public class OpenSearchIndexBootStrapper extends Thread {
 
         RestClientBuilder builder = RestClient.builder(hosts);
 
-        if (StringUtils.isNotBlank(user) && StringUtils.isNotBlank(password) && !"NONE".equalsIgnoreCase(user) && !"NONE".equalsIgnoreCase(password)) {
-            CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
-            credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
-            builder.setHttpClientConfigCallback(httpClientBuilder -> httpClientBuilder.setDefaultCredentialsProvider(credentialsProvider));
+        // the authentication.type is resolved exactly like the writer (including
+        // the legacy password-points-to-keytab heuristic); explicit
+        // kerberos.principal/kerberos.keytab select SPNEGO when the type does
+        // not say otherwise, and an unknown explicit type aborts the bootstrap
+        String requestedAuthType;
+
+        try {
+            requestedAuthType = org.apache.ranger.audit.destination.OpenSearchAuditDestination.resolveAuthType(authType, user, password);
+        } catch (RuntimeException badAuthType) {
+            throw new BootstrapConfigurationException("Audit authentication.type is invalid: bootstrap cannot start", badAuthType);
         }
+
+        boolean explicitKerberos = StringUtils.isNotBlank(kerberosKeytab) || StringUtils.isNotBlank(kerberosPrincipal);
+
+        String resolvedAuthType;
+
+        if (AUTH_TYPE_KERBEROS.equals(requestedAuthType) || (StringUtils.isBlank(authType) && explicitKerberos)) {
+            resolvedAuthType = AUTH_TYPE_KERBEROS;
+        } else {
+            resolvedAuthType = requestedAuthType;
+
+            if (explicitKerberos) {
+                LOG.warning("kerberos.principal/kerberos.keytab are set but authentication.type resolves to ["
+                        + resolvedAuthType + "] - SPNEGO will not be used for the bootstrap");
+            }
+        }
+
+        CredentialsProvider credentialsProvider = null;
+        org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistry = null;
+
+        if (AUTH_TYPE_KERBEROS.equals(resolvedAuthType)) {
+            // password pointing to a keytab file remains the render contract;
+            // explicit kerberos.* properties override user/password when set
+            String keytabPath     = StringUtils.isNotBlank(kerberosKeytab) ? kerberosKeytab : password;
+            String principal      = StringUtils.isNotBlank(kerberosPrincipal) ? kerberosPrincipal : user;
+            boolean keytabFromKerberosProperty = StringUtils.isNotBlank(kerberosKeytab);
+
+            if (StringUtils.isBlank(principal) || StringUtils.isBlank(keytabPath) || !new File(keytabPath).exists()) {
+                // never put the keytab path itself into the message: when it
+                // falls back to the password property, that value may be a
+                // real Basic password rather than a file location
+                String keytabSource = keytabFromKerberosProperty ? "kerberos.keytab" : "the password property (not a readable keytab file)";
+
+                throw new BootstrapConfigurationException("Kerberos bootstrap is selected but the credentials are incomplete: principal ["
+                        + principal + "], keytab source [" + keytabSource + "]", null);
+            }
+
+            credentialsProvider = org.apache.ranger.authorization.credutils.CredentialsProviderUtil.getKerberosCredentials(principal, keytabPath);
+            authRegistry = org.apache.ranger.authorization.credutils.CredentialsProviderUtil.createSpnegoAuthSchemeRegistry(
+                    kerberosStripPort, kerberosUseCanonicalHostname);
+
+            LOG.info("Using Kerberos/SPNEGO authentication for OpenSearch bootstrap (principal: " + principal + ")");
+        } else if ("basic".equals(resolvedAuthType)) {
+            credentialsProvider = new BasicCredentialsProvider();
+            credentialsProvider.setCredentials(AuthScope.ANY, new UsernamePasswordCredentials(user, password));
+        }
+
+        // credentials and the optional SPNEGO registry are applied together
+        final org.apache.http.client.CredentialsProvider credentialsProviderFinal = credentialsProvider;
+        final org.apache.http.config.Lookup<org.apache.http.auth.AuthSchemeProvider> authRegistryFinal = authRegistry;
+
+        builder.setHttpClientConfigCallback(httpClientBuilder -> {
+            if (credentialsProviderFinal != null) {
+                httpClientBuilder.setDefaultCredentialsProvider(credentialsProviderFinal);
+
+                if (authRegistryFinal != null) {
+                    httpClientBuilder.setDefaultAuthSchemeRegistry(authRegistryFinal);
+                }
+            }
+
+            return httpClientBuilder;
+        });
 
         client = builder.build();
     }
@@ -172,7 +294,21 @@ public class OpenSearchIndexBootStrapper extends Thread {
             throw new IOException("Failed to create index '" + index + "': " + result);
         }
 
+        if (!isAcknowledged(result)) {
+            throw new IOException("Index creation was not acknowledged: " + result);
+        }
+
         LOG.info("Create index response: " + result);
+    }
+
+    /**
+     * A create-index call counts as done only when the server acknowledged it for
+     * both the cluster and the shards; an HTTP 2xx alone proves nothing.
+     */
+    static boolean isAcknowledged(String responseBody) throws java.io.IOException {
+        com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(responseBody);
+
+        return root.path("acknowledged").asBoolean(false) && root.path("shards_acknowledged").asBoolean(false);
     }
 
     private String buildCreateIndexBody(String mappingsJson) {
@@ -199,7 +335,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
             throw new IOException("OpenSearch schema file not found: " + schemaPath);
         }
 
-        return new String(Files.readAllBytes(Paths.get(schemaPath)));
+        return new String(Files.readAllBytes(Paths.get(schemaPath)), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private void logErrorAndWait(int retryCounter, String message) {
