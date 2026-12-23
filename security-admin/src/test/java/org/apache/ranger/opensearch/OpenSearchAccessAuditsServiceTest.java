@@ -123,4 +123,15 @@ public class OpenSearchAccessAuditsServiceTest {
 
         assertFalse(paramList.containsKey("id"));
     }
+
+    @Test
+    public void testResultWindowExceededIsRecognized() {
+        assertTrue(OpenSearchAccessAuditsService.isResultWindowExceeded(
+                "POST /ranger_audits/_search: HTTP/1.1 400 Bad Request\n"
+                + "{\"error\":{\"root_cause\":[{\"type\":\"illegal_argument_exception\","
+                + "\"reason\":\"Result window is too large, from + size must be less than or equal to: [10000]. This limit can be set by changing the [index.max_result_window] index level setting.\"}]}}"));
+        assertFalse(OpenSearchAccessAuditsService.isResultWindowExceeded(
+                "POST /ranger_audits/_search: HTTP/1.1 500 Internal Server Error"));
+        assertFalse(OpenSearchAccessAuditsService.isResultWindowExceeded(null));
+    }
 }

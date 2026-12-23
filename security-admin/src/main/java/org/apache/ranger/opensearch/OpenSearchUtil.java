@@ -54,6 +54,7 @@ public class OpenSearchUtil {
 
     private static final ObjectMapper MAPPER               = new ObjectMapper();
     private static final String       LUCENE_SPECIAL_CHARS = "+-=&|><!(){}[]^\"~*?:\\/";
+    private static final String       TRACK_TOTAL_HITS_PROPERTY = "ranger.audit.opensearch.track.total.hits";
     @Autowired
     StringUtil stringUtil;
 
@@ -89,7 +90,9 @@ public class OpenSearchUtil {
             }
         }
 
-        return new OpenSearchSearchResult(totalHits, sources);
+        String relation = root.at("/hits/total/relation").asText("eq");
+
+        return new OpenSearchSearchResult(totalHits, sources, relation);
     }
 
     public List<Map<String, Object>> fetchByIds(RestClient client, String index, List<String> ids) throws IOException {
@@ -210,6 +213,11 @@ public class OpenSearchUtil {
         query.put("from", searchCriteria.getStartIndex());
         query.put("size", searchCriteria.getMaxRows());
 
+        // without this OpenSearch caps the reported total at 10,000
+        if (PropertiesUtil.getBooleanProperty(TRACK_TOTAL_HITS_PROPERTY, true)) {
+            query.put("track_total_hits", true);
+        }
+
         String[] sortResolved = resolveSortField(searchCriteria, sortFields);
 
         if (sortResolved != null) {
@@ -293,7 +301,7 @@ public class OpenSearchUtil {
             String value = paramValue.toString().trim();
 
             if (!value.isEmpty()) {
-                if (dataType == SearchField.DATA_TYPE.STRING) {
+                if (dataType == SearchField.DATA_TYPE.STRING && searchType != SearchField.SEARCH_TYPE.PHRASE) {
                     // case-insensitive exact match, mirroring the solr
                     // key_lower_case fields: lowercasing the query against a
                     // keyword field would miss values that differ in case
@@ -427,10 +435,20 @@ public class OpenSearchUtil {
     public static class OpenSearchSearchResult {
         private final long                      totalHits;
         private final List<Map<String, Object>> sources;
+        private final String                    totalRelation;
 
         public OpenSearchSearchResult(long totalHits, List<Map<String, Object>> sources) {
-            this.totalHits = totalHits;
-            this.sources   = sources;
+            this(totalHits, sources, "eq");
+        }
+
+        public OpenSearchSearchResult(long totalHits, List<Map<String, Object>> sources, String totalRelation) {
+            this.totalHits     = totalHits;
+            this.sources       = sources;
+            this.totalRelation = totalRelation;
+        }
+
+        public String getTotalRelation() {
+            return totalRelation;
         }
 
         public long getTotalHits() {

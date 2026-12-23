@@ -198,4 +198,38 @@ public class OpenSearchUtilTest {
         assertTrue("user-supplied wildcard operators must stay literal",
                    body.contains("*100% a\\\\*b\\\\?*"));
     }
+
+    @Test
+    public void testReasonFullSearchUsesMatchPhrase() throws Exception {
+        OpenSearchUtil util = new OpenSearchUtil();
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setStartIndex(0);
+        criteria.setMaxRows(5);
+
+        criteria.addParam("reason", "Hive grant FAILED: Access Denied");
+
+        List<SearchField> fields = new ArrayList<>();
+        // reason is a text field, declared as a phrase search
+        fields.add(new SearchField("reason", "reason",
+                                   SearchField.DATA_TYPE.STRING, SearchField.SEARCH_TYPE.PHRASE));
+
+        String body = util.buildSearchBody(criteria, fields, new ArrayList<>());
+        JsonNode clause = MAPPER.readTree(body).at("/query/bool/must").get(0);
+
+        assertTrue("reason must be searched with a phrase clause", clause.has("match_phrase"));
+        assertEquals("Hive grant FAILED: Access Denied", clause.path("match_phrase").path("reason").asText());
+    }
+
+    @Test
+    public void testBuildSearchBodyTracksExactTotal() throws Exception {
+        OpenSearchUtil util = new OpenSearchUtil();
+        SearchCriteria criteria = new SearchCriteria();
+        criteria.setStartIndex(0);
+        criteria.setMaxRows(5);
+
+        String body = util.buildSearchBody(criteria, new ArrayList<>(), new ArrayList<>());
+
+        // without it OpenSearch caps the reported total at 10,000
+        assertTrue("total count must be exact", MAPPER.readTree(body).path("track_total_hits").asBoolean());
+    }
 }

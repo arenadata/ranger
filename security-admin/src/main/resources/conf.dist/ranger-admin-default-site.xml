@@ -547,6 +547,11 @@
 		<value>true</value>
 	</property>
 	<property>
+		<name>ranger.audit.opensearch.max.result.window</name>
+		<value>1000000</value>
+		<description>Maximum number of audit records (page start index + page size) that can be paged through in the Audits UI. Applied as index.max_result_window on the OpenSearch audit index at Ranger Admin startup.</description>
+	</property>
+	<property>
 		<name>ranger.audit.elasticsearch.bootstrap.enabled</name>
 		<value>true</value>
 	</property>

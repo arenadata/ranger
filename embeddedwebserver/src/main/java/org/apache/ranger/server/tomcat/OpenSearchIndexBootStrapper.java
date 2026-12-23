@@ -59,6 +59,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private static final String CONFIG_KRB_KEYTAB    = CONFIG_PREFIX + ".kerberos.keytab";
     private static final String CONFIG_KRB_STRIP_PORT   = CONFIG_PREFIX + ".kerberos.strip.port";
     private static final String CONFIG_KRB_USE_CANONICAL = CONFIG_PREFIX + ".kerberos.use.canonical.hostname";
+    private static final String CONFIG_MAX_RESULT_WINDOW  = CONFIG_PREFIX + ".max.result.window";
 
     private static final String AUTH_TYPE_KERBEROS = "kerberos";
 
@@ -73,6 +74,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
         }
     }
     private static final String SCHEMA_FILE_NAME  = "ranger_opensearch_schema.json";
+
+    // Same role as Solr key_lower_case: one token, lowercased.
+    private static final String KEY_LOWER_CASE_NORMALIZER = "key_lower_case";
 
     private volatile RestClient client;
     private String  index;
@@ -89,6 +93,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private volatile int  noOfShards;
     private volatile int  noOfReplicas;
     private volatile int  maxRetry;
+    private volatile int  maxResultWindow;
     private volatile long timeInterval;
 
     @Override
@@ -123,6 +128,9 @@ public class OpenSearchIndexBootStrapper extends Thread {
                     LOG.info("Connection to OpenSearch established successfully");
 
                     if (indexExists()) {
+                        // Existing indexes keep the OpenSearch default of 10,000 until this is applied.
+                        updateMaxResultWindow();
+
                         LOG.info("Index '" + index + "' already exists. Bootstrap complete.");
 
                         return;
@@ -177,6 +185,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
         noOfShards   = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_SHARDS, "1"));
         noOfReplicas = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_REPLICAS, "1"));
         maxRetry     = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_MAX_RETRY, "30"));
+        maxResultWindow = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_MAX_RESULT_WINDOW, "1000000"));
         timeInterval = Long.parseLong(EmbeddedServerUtil.getConfig(CONFIG_INTERVAL, "60000"));
         authType          = EmbeddedServerUtil.getConfig(CONFIG_AUTH_TYPE, "");
         kerberosPrincipal = EmbeddedServerUtil.getConfig(CONFIG_KRB_PRINCIPAL, "");
@@ -281,7 +290,7 @@ public class OpenSearchIndexBootStrapper extends Thread {
 
     private void createIndex() throws IOException {
         String schemaJson = loadSchemaFile();
-        String body       = buildCreateIndexBody(schemaJson);
+        String body       = buildCreateIndexBody(schemaJson, noOfShards, noOfReplicas, maxResultWindow);
 
         Request request = new Request("PUT", "/" + index);
 
@@ -311,9 +320,27 @@ public class OpenSearchIndexBootStrapper extends Thread {
         return root.path("acknowledged").asBoolean(false) && root.path("shards_acknowledged").asBoolean(false);
     }
 
-    private String buildCreateIndexBody(String mappingsJson) {
+    private void updateMaxResultWindow() {
+        try {
+            Request request = new Request("PUT", "/" + index + "/_settings");
+
+            request.setEntity(new NStringEntity("{\"index\":{\"max_result_window\":" + maxResultWindow + "}}", ContentType.APPLICATION_JSON));
+
+            // RestClient throws a ResponseException on 4xx/5xx
+            String result = EntityUtils.toString(client.performRequest(request).getEntity());
+
+            LOG.info("Set index.max_result_window=" + maxResultWindow + " on index " + index + ". Response: " + result);
+        } catch (Exception e) {
+            // not fatal: the index is usable, only pages beyond the current window will fail
+            LOG.warning("Unable to set index.max_result_window on index " + index + ". Reason: " + e);
+        }
+    }
+
+    static String buildCreateIndexBody(String mappingsJson, int noOfShards, int noOfReplicas, int maxResultWindow) {
         return "{\"settings\":{\"number_of_shards\":" + noOfShards
                 + ",\"number_of_replicas\":" + noOfReplicas
+                + ",\"max_result_window\":" + maxResultWindow
+                + ",\"analysis\":{\"normalizer\":{\"" + KEY_LOWER_CASE_NORMALIZER + "\":{\"type\":\"custom\",\"filter\":[\"lowercase\"]}}}"
                 + "},\"mappings\":" + mappingsJson + "}";
     }
 
