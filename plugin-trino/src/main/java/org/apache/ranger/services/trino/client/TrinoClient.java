@@ -208,21 +208,31 @@ public class TrinoClient
         String     driverClassName = prop.getProperty("jdbc.driverClassName");
         String     url             = prop.getProperty("jdbc.url");
         Properties trinoProperties = new Properties();
+        String     rawPwd          = prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD);
+        String     resolvedPwd     = BaseClient.resolveLookupPassword(connectionProperties, rawPwd);
+        boolean    pwdFromStore    = resolvedPwd != rawPwd; // reference comparison, never equals()
         String     decryptedPwd    = null;
 
-        try {
-            decryptedPwd = PasswordUtils.decryptPassword(getConfigHolder().getPassword());
-        } catch (Exception ex) {
-            LOG.info("Password decryption failed");
-        } finally {
-            if (decryptedPwd == null) {
-                decryptedPwd = prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD);
+        if (pwdFromStore) {
+            // the credential store yielded the password; the stored value is used as is, without decryption
+            decryptedPwd = resolvedPwd;
+        } else {
+            // no credential was found in the store (the pair is absent, incomplete, or the store
+            // missed): decrypt the configured password as before
+            try {
+                decryptedPwd = PasswordUtils.decryptPassword(getConfigHolder().getPassword());
+            } catch (Exception ex) {
+                LOG.info("Password decryption failed");
+            } finally {
+                if (decryptedPwd == null) {
+                    decryptedPwd = rawPwd;
+                }
             }
         }
 
         trinoProperties.put(TRINO_USER_NAME_PROP, prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_USER_NAME_PROP));
 
-        if (prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD) != null) {
+        if (rawPwd != null || pwdFromStore) {
             trinoProperties.put(TRINO_PASSWORD_PROP, decryptedPwd);
         }
 

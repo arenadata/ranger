@@ -745,15 +745,23 @@ public class HiveClient extends BaseClient implements Closeable {
                 if (userName == null && password == null) {
                     con = DriverManager.getConnection(url);
                 } else {
+                    String resolvedPwd  = BaseClient.resolveLookupPassword(connectionProperties, password);
                     String decryptedPwd = null;
 
-                    try {
-                        decryptedPwd = PasswordUtils.decryptPassword(password);
-                    } catch (Exception ex) {
-                        LOG.info("Password decryption failed; trying Hive connection with received password string");
-                    } finally {
-                        if (decryptedPwd == null) {
-                            decryptedPwd = password;
+                    if (resolvedPwd != password) {
+                        // the credential store yielded the password; the stored value is used as is, without decryption
+                        decryptedPwd = resolvedPwd;
+                    } else {
+                        // no credential was found in the store (the pair is absent, incomplete, or the store
+                        // missed): decrypt the configured password as before
+                        try {
+                            decryptedPwd = PasswordUtils.decryptPassword(password);
+                        } catch (Exception ex) {
+                            LOG.info("Password decryption failed; trying Hive connection with received password string");
+                        } finally {
+                            if (decryptedPwd == null) {
+                                decryptedPwd = password;
+                            }
                         }
                     }
 
