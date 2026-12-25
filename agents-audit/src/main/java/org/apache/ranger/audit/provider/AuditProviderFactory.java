@@ -73,7 +73,7 @@ public class AuditProviderFactory {
 	private AuditHandler mProvider = null;
 	private String componentAppType = "";
 	private boolean mInitDone = false;
-	private JVMShutdownHook jvmShutdownHook = null;
+	private volatile JVMShutdownHook jvmShutdownHook = null;
 	private ArrayList<String> hbaseAppTypes = new ArrayList<>(Arrays.asList("hbaseMaster","hbaseRegional"));
 
 	public AuditProviderFactory() {
@@ -109,15 +109,20 @@ public class AuditProviderFactory {
 	 * shutdown gracefully in addition to the ShutdownHook mechanism
 	 */
 	public void shutdown() {
-		if (isInitDone() && jvmShutdownHook != null) {
-			jvmShutdownHook.run();
+		JVMShutdownHook hook = jvmShutdownHook;
+		if (isInitDone() && hook != null) {
+			hook.run();
 		}
 	}
 
 	public synchronized void init(Properties props, String appType) {
 		LOG.info("AuditProviderFactory: initializing..");
 
-		if (mInitDone) {
+		// A second application in the same JVM must not retain the previous audit queues.
+		if (jvmShutdownHook != null && jvmShutdownHook.done.get()) {
+			ShutdownHookManager.get().removeShutdownHook(jvmShutdownHook);
+			jvmShutdownHook = null;
+		} else if (mInitDone) {
 			LOG.warn("AuditProviderFactory.init(): already initialized! Will try to re-initialize");
 		}
 		mInitDone = true;

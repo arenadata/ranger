@@ -114,6 +114,9 @@ public class RangerAdminRESTClient extends AbstractRangerAdminClient {
             url = url.substring(0, url.length() - 1);
         }
 
+		if (StringUtil.isEmpty(serviceName) && !StringUtil.getURLs(url).isEmpty()) {
+			throw new IllegalArgumentException("Ranger service name is required. Set " + propertyPrefix + ".service.name");
+		}
 		init(url, sslConfigFileName, restClientConnTimeOutMs , restClientReadTimeOutMs, restClientMaxRetryAttempts, restClientRetryIntervalMs, config);
 
         try {
