@@ -177,6 +177,14 @@
 		<value></value>
 	</property>
 	<property>
+		<name>ranger.audit.elasticsearch.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.audit.elasticsearch.password.alias</name>
+		<value></value>
+	</property>
+	<property>
 		<name>ranger.audit.amazon_cloudwatch.region</name>
 		<value></value>
 	</property>

@@ -71,6 +71,16 @@
 		<description></description>
 	</property>
 	<property>
+		<name>ranger.audit.elasticsearch.password.credential.file</name>
+		<value></value>
+		<description></description>
+	</property>
+	<property>
+		<name>ranger.audit.elasticsearch.password.alias</name>
+		<value></value>
+		<description></description>
+	</property>
+	<property>
 		<name>ranger.audit.elasticsearch.index</name>
 		<value></value>
 		<description></description>

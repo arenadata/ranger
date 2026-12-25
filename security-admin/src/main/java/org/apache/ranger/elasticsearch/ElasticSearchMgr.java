@@ -70,7 +70,9 @@ public class ElasticSearchMgr {
 					String urls = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_URLS);
 					String protocol = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PROTOCOL, "http");
 					user = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_USER, "");
-					password = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PWRD, "");
+					password = resolvePassword(PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PWRD, ""),
+							PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD_CREDENTIAL_FILE, ""),
+							PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD_ALIAS, ""));
 					int port = Integer.parseInt(PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PORT));
 					this.index = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_INDEX, "ranger_audits");
 					String parameterString = String.format(Locale.ROOT,"User:%s, %s://%s:%s/%s", user, protocol, urls, port, index);
