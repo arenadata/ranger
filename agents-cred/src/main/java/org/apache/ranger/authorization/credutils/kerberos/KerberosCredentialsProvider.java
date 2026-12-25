@@ -24,29 +24,49 @@ import org.apache.http.auth.Credentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.AuthSchemes;
 
+/**
+ * Holds the SPNEGO credential under a fixed any-host scope. The credential is a
+ * single volatile field, so a refreshed credential is published atomically and
+ * an http client holding this provider picks the new credential up on its next
+ * auth challenge. An empty provider returns null from the lookup (the write
+ * then fails with 401 instead of NPE).
+ */
 public class KerberosCredentialsProvider implements CredentialsProvider {
-    private AuthScope authScope;
-    private Credentials credentials;
+    private static final AuthScope SPNEGO_ANY = new AuthScope(AuthScope.ANY_HOST, AuthScope.ANY_PORT, AuthScope.ANY_REALM, AuthSchemes.SPNEGO);
+
+    private volatile Credentials spnegoCredentials;
 
     @Override
     public void setCredentials(AuthScope authscope, Credentials credentials) {
-        if (authscope.getScheme().regionMatches(true, 0, AuthSchemes.SPNEGO, 0, AuthSchemes.SPNEGO.length()) == false) {
+        if (authscope == null || authscope.getScheme().regionMatches(true, 0, AuthSchemes.SPNEGO, 0, AuthSchemes.SPNEGO.length()) == false) {
             throw new IllegalArgumentException("Only " + AuthSchemes.SPNEGO + " auth scheme is supported in AuthScope");
         }
-        this.authScope = authscope;
-        this.credentials = credentials;
+
+        this.spnegoCredentials = credentials;
     }
 
     @Override
     public Credentials getCredentials(AuthScope authscope) {
-        assert this.authScope != null && authscope != null;
-        return authscope.match(this.authScope) > -1 ? this.credentials : null;
+        Credentials current = spnegoCredentials;
+
+        if (current == null || authscope == null || authscope.match(SPNEGO_ANY) < 0) {
+            return null;
+        }
+
+        return current;
+    }
+
+    public void setSpnegoCredentials(Credentials credentials) {
+        this.spnegoCredentials = credentials;
+    }
+
+    public boolean hasCredential() {
+        return spnegoCredentials != null;
     }
 
     @Override
     public void clear() {
-        this.authScope = null;
-        this.credentials = null;
+        this.spnegoCredentials = null;
     }
 
 }
