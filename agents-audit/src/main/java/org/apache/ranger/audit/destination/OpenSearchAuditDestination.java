@@ -74,6 +74,8 @@ public class OpenSearchAuditDestination extends AuditDestination {
     public static final String CONFIG_PORT                = "port";
     public static final String CONFIG_USER                = "user";
     public static final String CONFIG_PASSWORD            = "password";
+    public static final String CONFIG_PASSWORD_CREDENTIAL_FILE = "password.credential.file";
+    public static final String CONFIG_PASSWORD_ALIAS      = "password.alias";
     public static final String CONFIG_PROTOCOL            = "protocol";
     public static final String CONFIG_INDEX               = "index";
     public static final String CONFIG_AUTH_TYPE           = "authentication.type";
@@ -133,7 +135,9 @@ public class OpenSearchAuditDestination extends AuditDestination {
         this.port     = MiscUtil.getIntProperty(props, propPrefix + "." + CONFIG_PORT, 9200);
         this.protocol = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_PROTOCOL, "http");
         this.user     = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_USER, "");
-        this.password = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD, "");
+        this.password = resolvePassword(MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD, ""),
+                                         MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD_CREDENTIAL_FILE, ""),
+                                         MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD_ALIAS, ""));
         this.index    = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_INDEX, DEFAULT_INDEX);
 
         this.authType          = MiscUtil.getStringProperty(props, propPrefix + "." + CONFIG_AUTH_TYPE, "");
@@ -449,6 +453,37 @@ public class OpenSearchAuditDestination extends AuditDestination {
 
     public static boolean isConfigured(final String value) {
         return StringUtils.isNotBlank(value) && !"NONE".equalsIgnoreCase(value.trim());
+    }
+
+    /**
+     * Returns the password a credential provider holds for the alias, or the
+     * literal password property when nothing usable is stored. The provider is
+     * a Hadoop credential store URL, so any scheme the classpath knows is
+     * accepted here; an unknown scheme, a missing or blank alias or a
+     * half-configured pair leaves the literal in place.
+     */
+    public static String resolvePassword(final String password, final String credentialFile, final String alias) {
+        final String ret;
+
+        if (isConfigured(credentialFile) && isConfigured(alias)) {
+            String stored = MiscUtil.getCredentialString(credentialFile.trim(), alias.trim());
+
+            if (StringUtils.isNotBlank(stored)) {
+                ret = stored;
+            } else {
+                LOG.warn("no credential for alias {} in {}, the password property is used", alias, credentialFile);
+
+                ret = password;
+            }
+        } else {
+            if (isConfigured(credentialFile) || isConfigured(alias)) {
+                LOG.warn("password.credential.file and password.alias are both needed, the password property is used");
+            }
+
+            ret = password;
+        }
+
+        return ret;
     }
 
     /**

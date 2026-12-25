@@ -539,6 +539,14 @@
 		<value></value>
 	</property>
 	<property>
+		<name>ranger.audit.opensearch.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.audit.opensearch.password.alias</name>
+		<value></value>
+	</property>
+	<property>
 		<name>ranger.audit.opensearch.index</name>
 		<value>ranger_audits</value>
 	</property>

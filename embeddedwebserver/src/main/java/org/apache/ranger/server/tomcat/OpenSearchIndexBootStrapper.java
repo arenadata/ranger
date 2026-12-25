@@ -49,6 +49,8 @@ public class OpenSearchIndexBootStrapper extends Thread {
     private static final String CONFIG_PROTOCOL   = CONFIG_PREFIX + ".protocol";
     private static final String CONFIG_USER       = CONFIG_PREFIX + ".user";
     private static final String CONFIG_PASSWORD   = CONFIG_PREFIX + ".password";
+    private static final String CONFIG_PASSWORD_CREDENTIAL_FILE = CONFIG_PREFIX + ".password.credential.file";
+    private static final String CONFIG_PASSWORD_ALIAS          = CONFIG_PREFIX + ".password.alias";
     private static final String CONFIG_INDEX      = CONFIG_PREFIX + ".index";
     private static final String CONFIG_INTERVAL   = CONFIG_PREFIX + ".time.interval";
     private static final String CONFIG_SHARDS     = CONFIG_PREFIX + ".no.shards";
@@ -179,7 +181,10 @@ public class OpenSearchIndexBootStrapper extends Thread {
         urls         = EmbeddedServerUtil.getConfig(CONFIG_URLS, "");
         protocol     = EmbeddedServerUtil.getConfig(CONFIG_PROTOCOL, "http");
         user         = EmbeddedServerUtil.getConfig(CONFIG_USER, "");
-        password     = EmbeddedServerUtil.getConfig(CONFIG_PASSWORD, "");
+        password     = org.apache.ranger.audit.destination.OpenSearchAuditDestination.resolvePassword(
+                EmbeddedServerUtil.getConfig(CONFIG_PASSWORD, ""),
+                EmbeddedServerUtil.getConfig(CONFIG_PASSWORD_CREDENTIAL_FILE, ""),
+                EmbeddedServerUtil.getConfig(CONFIG_PASSWORD_ALIAS, ""));
         port         = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_PORT, "9200"));
         index        = EmbeddedServerUtil.getConfig(CONFIG_INDEX, "ranger_audits");
         noOfShards   = Integer.parseInt(EmbeddedServerUtil.getConfig(CONFIG_SHARDS, "1"));

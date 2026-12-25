@@ -53,6 +53,8 @@ public class OpenSearchMgr {
     private static final String CONFIG_PROTOCOL            = OpenSearchAuditDestination.CONFIG_PROTOCOL;
     private static final String CONFIG_USER                = OpenSearchAuditDestination.CONFIG_USER;
     private static final String CONFIG_PASSWORD            = OpenSearchAuditDestination.CONFIG_PASSWORD;
+    private static final String CONFIG_PASSWORD_CREDENTIAL_FILE = OpenSearchAuditDestination.CONFIG_PASSWORD_CREDENTIAL_FILE;
+    private static final String CONFIG_PASSWORD_ALIAS          = OpenSearchAuditDestination.CONFIG_PASSWORD_ALIAS;
     private static final String CONFIG_INDEX               = OpenSearchAuditDestination.CONFIG_INDEX;
     private static final String CONFIG_AUTH_TYPE           = OpenSearchAuditDestination.CONFIG_AUTH_TYPE;
     private static final String CONFIG_KERBEROS_PRINCIPAL  = OpenSearchAuditDestination.CONFIG_KERBEROS_PRINCIPAL;
@@ -171,7 +173,10 @@ public class OpenSearchMgr {
         }
 
         String user     = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_USER, "");
-        String password = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD, "");
+        String password = OpenSearchAuditDestination.resolvePassword(
+                PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD, ""),
+                PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD_CREDENTIAL_FILE, ""),
+                PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_PASSWORD_ALIAS, ""));
         String newIndex = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_INDEX, "ranger_audits");
 
         String authType          = PropertiesUtil.getProperty(CONFIG_PREFIX + "." + CONFIG_AUTH_TYPE, "");
