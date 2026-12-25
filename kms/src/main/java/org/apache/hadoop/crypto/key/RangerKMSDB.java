@@ -29,6 +29,7 @@ import javax.persistence.EntityManagerFactory;
 import javax.persistence.Persistence;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.kms.dao.DaoManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +59,9 @@ public class RangerKMSDB {
     private static final String DB_SSL_TRUSTSTORE              = "truststore.file";
     private static final String DB_SSL_TRUSTSTORE_PASSWORD     = "truststore.password";
     private static final String DB_SSL_CERTIFICATE_FILE        = "db.ssl.certificateFile";
+
+    private static final String CREDENTIAL_FILE_SUFFIX  = ".credential.file";
+    private static final String CREDENTIAL_ALIAS_SUFFIX = ".alias";
 
     public static final int DB_FLAVOR_UNKNOWN     = 0;
     public static final int DB_FLAVOR_MYSQL       = 1;
@@ -224,7 +228,7 @@ public class RangerKMSDB {
 
                             if (Files.exists(path) && Files.isReadable(path)) {
                                 System.setProperty("javax.net.ssl.keyStore", conf.get(PROPERTY_PREFIX + DB_SSL_KEYSTORE));
-                                System.setProperty("javax.net.ssl.keyStorePassword", conf.get(PROPERTY_PREFIX + DB_SSL_KEYSTORE_PASSWORD));
+                                System.setProperty("javax.net.ssl.keyStorePassword", resolveSslPassword(conf, DB_SSL_KEYSTORE_PASSWORD, PROPERTY_PREFIX));
                                 System.setProperty("javax.net.ssl.keyStoreType", KeyStore.getDefaultType());
                             } else {
                                 logger.debug("Could not find or read keystore file '{}'", keystore);
@@ -242,7 +246,7 @@ public class RangerKMSDB {
 
                         if (Files.exists(path) && Files.isReadable(path)) {
                             System.setProperty("javax.net.ssl.trustStore", conf.get(PROPERTY_PREFIX + DB_SSL_TRUSTSTORE));
-                            System.setProperty("javax.net.ssl.trustStorePassword", conf.get(PROPERTY_PREFIX + DB_SSL_TRUSTSTORE_PASSWORD));
+                            System.setProperty("javax.net.ssl.trustStorePassword", resolveSslPassword(conf, DB_SSL_TRUSTSTORE_PASSWORD, PROPERTY_PREFIX));
                             System.setProperty("javax.net.ssl.trustStoreType", KeyStore.getDefaultType());
                         } else {
                             logger.debug("Could not find or read truststore file '{}'", truststore);
@@ -253,6 +257,14 @@ public class RangerKMSDB {
                 }
             }
         }
+    }
+
+    static String resolveSslPassword(Configuration conf, String key, String propertyPrefix) {
+        String password       = conf.get(propertyPrefix + key);
+        String credentialFile = conf.get(propertyPrefix + key + CREDENTIAL_FILE_SUFFIX);
+        String alias          = conf.get(propertyPrefix + key + CREDENTIAL_ALIAS_SUFFIX);
+
+        return RangerPasswordResolver.resolve(password, credentialFile, alias, propertyPrefix + key, logger);
     }
 
     private String normalize(String booleanFlag) {

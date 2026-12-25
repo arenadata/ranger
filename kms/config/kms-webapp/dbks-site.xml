@@ -445,6 +445,34 @@
 	<value></value>
   </property>
   <property>
+	<name>ranger.ks.keystore.password.credential.file</name>
+	<value></value>
+	<description>
+	  Credential store URI to read the DB SSL keystore password from instead of ranger.ks.keystore.password, e.g. localjceks://file/.../kmsssl.jceks; used only when ranger.ks.keystore.password.alias is set as well
+	</description>
+  </property>
+  <property>
+	<name>ranger.ks.keystore.password.alias</name>
+	<value></value>
+	<description>
+	  Alias of the DB SSL keystore password in the credential store
+	</description>
+  </property>
+  <property>
+	<name>ranger.ks.truststore.password.credential.file</name>
+	<value></value>
+	<description>
+	  Credential store URI to read the DB SSL truststore password from instead of ranger.ks.truststore.password, e.g. localjceks://file/.../kmsssl.jceks; used only when ranger.ks.truststore.password.alias is set as well
+	</description>
+  </property>
+  <property>
+	<name>ranger.ks.truststore.password.alias</name>
+	<value></value>
+	<description>
+	  Alias of the DB SSL truststore password in the credential store
+	</description>
+  </property>
+  <property>
 	<name>ranger.truststore.file.type</name>
 	<value>jks</value>
   </property>
