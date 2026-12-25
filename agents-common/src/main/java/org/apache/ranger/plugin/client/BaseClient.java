@@ -21,6 +21,7 @@ package org.apache.ranger.plugin.client;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.security.SecureClientLogin;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.plugin.util.PasswordUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,6 +39,10 @@ public abstract class BaseClient {
 
     protected static final String DEFAULT_ERROR_MESSAGE = " You can still save the repository and start creating policies, but you would not be able to use autocomplete for resource names. Check ranger_admin.log for more info.";
     private static final   String DEFAULT_NAME_RULE     = "DEFAULT";
+
+    private static final String PROPERTY_PASSWORD_PREFIX          = "password";
+    private static final String PROPERTY_PASSWORD_CREDENTIAL_FILE = "password.credential.file";
+    private static final String PROPERTY_PASSWORD_ALIAS           = "password.alias";
 
     protected Map<String, String> connectionProperties;
 
@@ -83,6 +88,25 @@ public abstract class BaseClient {
         return StringUtils.join(errList, "");
     }
 
+    /**
+     * Resolves the password of a lookup client from the optional password.credential.file / password.alias
+     * pair of the service configuration. The credential from the store is returned when both properties
+     * are set and the store yields a non-blank value; otherwise the raw password is returned and a warning
+     * is logged for an incomplete pair or an unreadable credential. The configuration map is not modified
+     * and the secret is never written into it.
+     *
+     * @param configs the connection properties of the service
+     * @param rawPassword the raw value of the password property
+     * @return the credential from the store when both properties are set and the store yields a non-blank value,
+     * the raw password otherwise
+     */
+    public static String resolveLookupPassword(Map<String, String> configs, String rawPassword) {
+        String credentialFile = configs != null ? configs.get(PROPERTY_PASSWORD_CREDENTIAL_FILE) : null;
+        String alias          = configs != null ? configs.get(PROPERTY_PASSWORD_ALIAS) : null;
+
+        return RangerPasswordResolver.resolve(rawPassword, credentialFile, alias, PROPERTY_PASSWORD_PREFIX, LOG);
+    }
+
     public String getSerivceName() {
         return serviceName;
     }
@@ -126,15 +150,24 @@ public abstract class BaseClient {
                     String password     = null;
 
                     if (encryptedPwd != null) {
-                        try {
-                            password = PasswordUtils.decryptPassword(encryptedPwd);
-                        } catch (Exception ex) {
-                            LOG.info("Password decryption failed; trying connection with received password string");
+                        String resolvedPwd = resolveLookupPassword(connectionProperties, encryptedPwd);
 
-                            password = null;
-                        } finally {
-                            if (password == null) {
-                                password = encryptedPwd;
+                        if (resolvedPwd != encryptedPwd) {
+                            // the credential store yielded the password; the stored value is used as is, without decryption
+                            password = resolvedPwd;
+                        } else {
+                            // no credential was found in the store (the pair is absent, incomplete, or the store
+                            // missed): decrypt the configured password as before
+                            try {
+                                password = PasswordUtils.decryptPassword(encryptedPwd);
+                            } catch (Exception ex) {
+                                LOG.info("Password decryption failed; trying connection with received password string");
+
+                                password = null;
+                            } finally {
+                                if (password == null) {
+                                    password = encryptedPwd;
+                                }
                             }
                         }
                     } else {
