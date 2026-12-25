@@ -36,6 +36,16 @@
   </property>
 
   <property>
+    <name>ranger.rmm.db.password.credential.file</name>
+    <value></value>
+  </property>
+
+  <property>
+    <name>ranger.rmm.db.password.alias</name>
+    <value></value>
+  </property>
+
+  <property>
     <name>ranger.rmm.hms.fetch.period.ms</name>
     <value>5000</value>
   </property>
