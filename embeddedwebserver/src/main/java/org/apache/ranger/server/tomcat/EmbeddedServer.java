@@ -34,6 +34,7 @@ import java.security.UnrecoverableKeyException;
 import java.security.cert.CertificateException;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -47,7 +48,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.security.SecureClientLogin;
 import org.apache.hadoop.security.authentication.util.SubjectUtil;
 
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.credentialapi.CredentialReader;
+import org.slf4j.LoggerFactory;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -60,6 +63,12 @@ public class EmbeddedServer {
 
 	private static final Logger LOG = Logger.getLogger(EmbeddedServer.class
 			.getName());
+	// the java.util.logging Logger above is imported as Logger, so the slf4j logger for the
+	// credential resolver keeps its package-qualified type and is created with the short factory call
+	private static final org.slf4j.Logger CREDENTIAL_LOG = LoggerFactory.getLogger(EmbeddedServer.class);
+	// a private String instance the credential resolver can only return by identity when it falls
+	// back to the raw password; callers detect a store miss without duplicating the resolver rule
+	private static final String CREDENTIAL_SENTINEL = new String(new char[0]);
 	private static final String DEFAULT_NAME_RULE = "DEFAULT";
 	private static final String DEFAULT_WEBAPPS_ROOT_FOLDER = "webapps";
 	private static String configFile = "ranger-admin-site.xml";
@@ -72,6 +81,15 @@ public class EmbeddedServer {
 	private static final String SOLR_BOOTSTRAP_ENABLED = "ranger.audit.solr.bootstrap.enabled";
 	private static final String ES_BOOTSTRAP_ENABLED = "ranger.audit.elasticsearch.bootstrap.enabled";
 	private static final String ADMIN_USER_KEYTAB = "ranger.admin.kerberos.keytab";
+	private static final String CONNECTOR_KEYSTORE_PASS                   = "ranger.service.https.attrib.keystore.pass";
+	private static final String CONNECTOR_KEYSTORE_PASS_CREDENTIAL_FILE   = "ranger.service.https.attrib.keystore.pass.credential.file";
+	private static final String CONNECTOR_KEYSTORE_PASS_ALIAS             = "ranger.service.https.attrib.keystore.pass.alias";
+	private static final String RANGER_KEYSTORE_PASSWORD                  = "ranger.keystore.password";
+	private static final String RANGER_KEYSTORE_PASSWORD_CREDENTIAL_FILE  = "ranger.keystore.password.credential.file";
+	private static final String RANGER_KEYSTORE_PASSWORD_ALIAS            = "ranger.keystore.password.alias";
+	private static final String RANGER_TRUSTSTORE_PASSWORD                = "ranger.truststore.password";
+	private static final String RANGER_TRUSTSTORE_PASSWORD_CREDENTIAL_FILE = "ranger.truststore.password.credential.file";
+	private static final String RANGER_TRUSTSTORE_PASSWORD_ALIAS          = "ranger.truststore.password.alias";
 
 	private static final String ADMIN_NAME_RULES = "hadoop.security.auth_to_local";
 	private static final String ADMIN_SERVER_NAME = "rangeradmin";
@@ -162,13 +180,12 @@ public class EmbeddedServer {
 			ssl.setAttribute("clientAuth",clientAuth);
 			String providerPath = EmbeddedServerUtil.getConfig("ranger.credential.provider.path");
 			String keyAlias = EmbeddedServerUtil.getConfig("ranger.service.https.attrib.keystore.credential.alias", "keyStoreCredentialAlias");
-			String keystorePass=null;
-			if(providerPath!=null && keyAlias!=null){
-				keystorePass = CredentialReader.getDecryptedString(providerPath.trim(), keyAlias.trim(), EmbeddedServerUtil.getConfig("ranger.keystore.file.type", RANGER_KEYSTORE_FILE_TYPE_DEFAULT));
-				if (StringUtils.isBlank(keystorePass) || "none".equalsIgnoreCase(keystorePass.trim())) {
-					keystorePass = EmbeddedServerUtil.getConfig("ranger.service.https.attrib.keystore.pass");
-				}
-			}
+			String keystorePass = resolveConnectorKeystorePassword(
+					EmbeddedServerUtil.getConfig(CONNECTOR_KEYSTORE_PASS),
+					EmbeddedServerUtil.getConfig(CONNECTOR_KEYSTORE_PASS_CREDENTIAL_FILE),
+					EmbeddedServerUtil.getConfig(CONNECTOR_KEYSTORE_PASS_ALIAS),
+					providerPath, keyAlias,
+					EmbeddedServerUtil.getConfig("ranger.keystore.file.type", RANGER_KEYSTORE_FILE_TYPE_DEFAULT));
 			ssl.setAttribute("keyAlias", EmbeddedServerUtil.getConfig("ranger.service.https.attrib.keystore.keyalias", "rangeradmin"));
 			ssl.setAttribute("keystorePass", keystorePass);
 			ssl.setAttribute("keystoreFile", getKeystoreFile());
@@ -370,6 +387,49 @@ public class EmbeddedServer {
 		return keystoreFile;
 	}
 
+	/**
+	 * Resolves a password through its optional {@code .credential.file} / {@code .alias} pair: when both
+	 * properties of the pair are blank, the pair is not consulted at all and the legacy fallback value is
+	 * returned untouched; otherwise the credential store is consulted, and its value is returned when it
+	 * yields one (otherwise exactly one warning is logged) while the legacy fallback value is returned
+	 * whenever the store yields nothing.
+	 */
+	static String resolvePassword(String propertyPrefix, String credentialFile, String alias, Supplier<String> legacyFallback) {
+		if (StringUtils.isNotBlank(credentialFile) || StringUtils.isNotBlank(alias)) {
+			String fromStore = RangerPasswordResolver.resolve(CREDENTIAL_SENTINEL, credentialFile, alias, propertyPrefix, CREDENTIAL_LOG);
+			if (fromStore != CREDENTIAL_SENTINEL) { // a different reference means the store yielded the credential
+				return fromStore;
+			}
+			// the pair could not be resolved (exactly one warning logged), fall through to the legacy resolution
+		}
+
+		return legacyFallback.get();
+	}
+
+	static String resolveConnectorKeystorePassword(String rawPassword, String credentialFile, String credentialPairAlias,
+			String providerPath, String legacyAlias, String keyStoreFileType) {
+		return resolvePassword(CONNECTOR_KEYSTORE_PASS, credentialFile, credentialPairAlias, () -> {
+			if (providerPath == null || legacyAlias == null) {
+				return null;
+			}
+
+			String keystorePass = CredentialReader.getDecryptedString(providerPath.trim(), legacyAlias.trim(), keyStoreFileType);
+			return StringUtils.isBlank(keystorePass) || "none".equalsIgnoreCase(keystorePass.trim()) ? rawPassword : keystorePass;
+		});
+	}
+
+	static String resolveKeyStorePassword(String credentialFile, String credentialPairAlias,
+			String legacyAlias, String providerPath, String keyStoreFileType) {
+		return resolvePassword(RANGER_KEYSTORE_PASSWORD, credentialFile, credentialPairAlias,
+				() -> CredentialReader.getDecryptedString(providerPath, legacyAlias, keyStoreFileType));
+	}
+
+	static String resolveTrustStorePassword(String credentialFile, String credentialPairAlias,
+			String legacyAlias, String providerPath, String keyStoreFileType) {
+		return resolvePassword(RANGER_TRUSTSTORE_PASSWORD, credentialFile, credentialPairAlias,
+				() -> CredentialReader.getDecryptedString(providerPath, legacyAlias, keyStoreFileType));
+	}
+
 	public void shutdownServer() {
 		int timeWaitForShutdownInSeconds = EmbeddedServerUtil.getIntConfig(
 				"service.waitTimeForForceShutdownInSeconds", 0);
@@ -452,7 +512,10 @@ public class EmbeddedServer {
 		}
 		String keyStoreFileType = EmbeddedServerUtil.getConfig("ranger.keystore.file.type",RANGER_KEYSTORE_FILE_TYPE_DEFAULT);
 		String credentialProviderPath = EmbeddedServerUtil.getConfig("ranger.credential.provider.path");
-		String keyStoreFilepwd = CredentialReader.getDecryptedString(credentialProviderPath, keyStoreAlias, keyStoreFileType);
+		String keyStoreFilepwd = resolveKeyStorePassword(
+				EmbeddedServerUtil.getConfig(RANGER_KEYSTORE_PASSWORD_CREDENTIAL_FILE),
+				EmbeddedServerUtil.getConfig(RANGER_KEYSTORE_PASSWORD_ALIAS),
+				keyStoreAlias, credentialProviderPath, keyStoreFileType);
 
 		if (StringUtils.isNotEmpty(keyStoreFile) && StringUtils.isNotEmpty(keyStoreFilepwd)) {
 			InputStream in = null;
@@ -508,7 +571,10 @@ public class EmbeddedServer {
 		String truststoreAlias = EmbeddedServerUtil.getConfig("ranger.truststore.alias");
 		String credentialProviderPath = EmbeddedServerUtil.getConfig("ranger.credential.provider.path");
 		String truststoreFileType = EmbeddedServerUtil.getConfig("ranger.truststore.file.type",RANGER_TRUSTSTORE_FILE_TYPE_DEFAULT);
-		String trustStoreFilepwd = CredentialReader.getDecryptedString(credentialProviderPath, truststoreAlias, truststoreFileType);
+		String trustStoreFilepwd = resolveTrustStorePassword(
+				EmbeddedServerUtil.getConfig(RANGER_TRUSTSTORE_PASSWORD_CREDENTIAL_FILE),
+				EmbeddedServerUtil.getConfig(RANGER_TRUSTSTORE_PASSWORD_ALIAS),
+				truststoreAlias, credentialProviderPath, truststoreFileType);
 
 		if (StringUtils.isNotEmpty(truststoreFile) && StringUtils.isNotEmpty(trustStoreFilepwd)) {
 			InputStream in = null;

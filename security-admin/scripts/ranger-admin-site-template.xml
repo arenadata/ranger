@@ -61,7 +61,47 @@
 		<value></value>
 	</property>
 	<property>
+		<name>ranger.service.https.attrib.keystore.pass.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.service.https.attrib.keystore.pass.alias</name>
+		<value></value>
+	</property>
+	<property>
 		<name>ranger.service.https.attrib.keystore.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.keystore.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.keystore.password.alias</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.truststore.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.truststore.password.alias</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.unixauth.keystore.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.unixauth.keystore.password.alias</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.unixauth.truststore.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.unixauth.truststore.password.alias</name>
 		<value></value>
 	</property>
 	<property>
