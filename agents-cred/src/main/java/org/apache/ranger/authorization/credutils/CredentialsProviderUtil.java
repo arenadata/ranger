@@ -19,12 +19,16 @@
 
 package org.apache.ranger.authorization.credutils;
 
+import org.apache.http.auth.AuthSchemeProvider;
 import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.KerberosCredentials;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.client.CredentialsProvider;
 import org.apache.http.client.config.AuthSchemes;
 import org.apache.hadoop.security.authentication.util.SubjectUtil;
+import org.apache.http.config.Lookup;
+import org.apache.http.config.RegistryBuilder;
+import org.apache.http.impl.auth.SPNegoSchemeFactory;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
 import org.apache.ranger.authorization.credutils.kerberos.KeytabJaasConf;
@@ -65,29 +69,106 @@ public class CredentialsProviderUtil {
         return oid;
     }
 
+    /**
+     * The SPNEGO auth-scheme registry with explicit control over port stripping
+     * and reverse-DNS canonicalization. Behind k8s Services / VIPs set
+     * {@code useCanonicalHostname=false} so the SPN is built from the configured
+     * endpoint hostname and is independent of DNS reverse lookups.
+     */
+    public static Lookup<AuthSchemeProvider> createSpnegoAuthSchemeRegistry(final boolean stripPort,
+                                                                            final boolean useCanonicalHostname) {
+        return RegistryBuilder.<AuthSchemeProvider>create()
+               .register(AuthSchemes.SPNEGO, new SPNegoSchemeFactory(stripPort, useCanonicalHostname))
+               .build();
+    }
+
+    /**
+     * Defaults equivalent to {@code new SPNegoSchemeFactory()} on httpclient
+     * 4.5.13: stripPort=true and useCanonicalHostname=true.
+     */
+    public static Lookup<AuthSchemeProvider> createSpnegoAuthSchemeRegistry() {
+        return createSpnegoAuthSchemeRegistry(true, true);
+    }
+
     public static KerberosCredentialsProvider getKerberosCredentials(String user, String password){
-        KerberosCredentialsProvider credentialsProvider = new KerberosCredentialsProvider();
-        final GSSManager gssManager = GSSManager.getInstance();
+        Subject subject;
         try {
-            final GSSName gssUserPrincipalName = gssManager.createName(user, GSSName.NT_USER_NAME);
-            Subject subject = login(user, password);
-            final GSSCredential credential = doAsPrivilegedWrapper(subject,
-                    (PrivilegedExceptionAction<GSSCredential>) () -> gssManager.createCredential(gssUserPrincipalName,
-                            GSSCredential.DEFAULT_LIFETIME, SPNEGO_OID, GSSCredential.INITIATE_ONLY));
-            credentialsProvider.setCredentials(
-                    new AuthScope(AuthScope.ANY_HOST, AuthScope.ANY_PORT, AuthScope.ANY_REALM, AuthSchemes.SPNEGO),
-                    new KerberosCredentials(credential));
-        } catch (GSSException e) {
-            logger.error("GSSException:", e);
-            throw new RuntimeException(e);
+            subject = login(user, password);
         } catch (PrivilegedActionException e) {
             logger.error("PrivilegedActionException:", e);
             throw new RuntimeException(e);
         }
+        return buildProvider(subject, user);
+    }
+
+    public static KerberosCredentialsProvider buildProvider(Subject subject, String user) {
+        KerberosCredentialsProvider credentialsProvider = new KerberosCredentialsProvider();
+
+        installCredential(subject, user, credentialsProvider);
+
         return credentialsProvider;
     }
 
-    public static synchronized KerberosTicket getTGT(Subject subject) {
+    public static void installCredential(Subject subject, String user, KerberosCredentialsProvider credentialsProvider) {
+        credentialsProvider.setSpnegoCredentials(new KerberosCredentials(buildCredential(subject, user)));
+    }
+
+    private static GSSCredential buildCredential(Subject subject, String user) {
+        final GSSManager gssManager = GSSManager.getInstance();
+        try {
+            final GSSName gssUserPrincipalName = gssManager.createName(user, GSSName.NT_USER_NAME);
+
+            return doAsPrivilegedWrapper(subject,
+                    (PrivilegedExceptionAction<GSSCredential>) () -> gssManager.createCredential(gssUserPrincipalName,
+                            GSSCredential.DEFAULT_LIFETIME, SPNEGO_OID, GSSCredential.INITIATE_ONLY));
+        } catch (GSSException | PrivilegedActionException e) {
+            logger.error("Failed to build the Kerberos SPNEGO credential", e);
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * The TGT renewal window check without static state: the ticket is due for
+     * refresh once 80% of its lifetime has passed. {@code getStartTime()} is
+     * nullable per the KerberosTicket contract — fall back to the auth time,
+     * and treat a ticket without any usable timestamps as due.
+     */
+    public static boolean ticketNeedsRefresh(KerberosTicket ticket, long now) {
+        Date endTime   = ticket.getEndTime();
+        Date startTime = ticket.getStartTime() != null ? ticket.getStartTime() : ticket.getAuthTime();
+
+        if (endTime == null || startTime == null) {
+            return true;
+        }
+
+        long lifetime = endTime.getTime() - startTime.getTime();
+        long renewAt  = startTime.getTime() + (long) (lifetime * 0.8);
+
+        return now >= renewAt;
+    }
+
+    /**
+     * Whether the subject needs a (re-)login: it has no TGT yet, or the TGT is
+     * past its renewal window.
+     */
+    public static boolean ticketDue(Subject subject, long now) {
+        if (subject == null) {
+            return true;
+        }
+
+        try {
+            KerberosTicket tgt = getTGT(subject);
+
+            return tgt == null || ticketNeedsRefresh(tgt, now);
+        } catch (Throwable t) {
+            // a destroyed or unreadable ticket cannot be trusted: treat it as due
+            logger.debug("Kerberos ticket inspection failed: treating the ticket as due", t);
+
+            return true;
+        }
+    }
+
+    public static KerberosTicket getTGT(Subject subject) {
         Set<KerberosTicket> tickets = subject.getPrivateCredentials(KerberosTicket.class);
         for(KerberosTicket ticket: tickets) {
             KerberosPrincipal server = ticket.getServer();

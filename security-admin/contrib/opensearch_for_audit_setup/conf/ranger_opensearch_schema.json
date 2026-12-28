@@ -1,0 +1,158 @@
+{
+  "properties": {
+    "_expire_at_": {
+      "type": "date",
+      "store": true,
+      "doc_values": true
+    },
+    "_ttl_": {
+      "type": "text",
+      "store": true
+    },
+    "_version_": {
+      "type": "long",
+      "store": true,
+      "index": false
+    },
+    "access": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "action": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "agent": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "agentHost": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "cliIP": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "cliType": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "cluster": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "reqContext": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "enforcer": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "event_count": {
+      "type": "long",
+      "doc_values": true
+    },
+    "event_dur_ms": {
+      "type": "long",
+      "doc_values": true
+    },
+    "evtTime": {
+      "type": "date",
+      "doc_values": true
+    },
+    "id": {
+      "type": "keyword",
+      "store": true
+    },
+    "logType": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "policy": {
+      "type": "long",
+      "doc_values": true
+    },
+    "proxyUsers": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "reason": {
+      "type": "text"
+    },
+    "repo": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "repoType": {
+      "type": "integer",
+      "doc_values": true
+    },
+    "req_caller_id": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "req_self_id": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "reqData": {
+      "type": "text"
+    },
+    "reqUser": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "resType": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "resource": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "result": {
+      "type": "integer"
+    },
+    "seq_num": {
+      "type": "long",
+      "doc_values": true
+    },
+    "sess": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "tags": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "tags_str": {
+      "type": "text"
+    },
+    "datasets": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "projects": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "datasetIds": {
+      "type": "long"
+    },
+    "text": {
+      "type": "text"
+    },
+    "zoneName": {
+      "type": "keyword",
+      "normalizer": "key_lower_case"
+    },
+    "policyVersion": {
+      "type": "long"
+    },
+    "additionalInfo": {
+      "type": "text"
+    }
+  }
+}
