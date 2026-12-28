@@ -128,7 +128,7 @@ public class CompositeHiveResourceDiffCollector extends BaseResourceDiffCollecto
             }
 
             if (newState == EVENTS_STARTED) {
-                transactionManager.commit(transactionStatus);
+                commitIfPresent(transactionStatus);
                 return new MetastoreEventsHandler();
             }
 
@@ -137,6 +137,19 @@ public class CompositeHiveResourceDiffCollector extends BaseResourceDiffCollecto
 
         @Override
         public void fail() {
+            rollbackIfPresent(transactionStatus);
+        }
+    }
+
+    // the snapshot transaction is opened lazily, so it stays null when the snapshot skipped every entity
+    private void commitIfPresent(TransactionStatus transactionStatus) {
+        if (transactionStatus != null) {
+            transactionManager.commit(transactionStatus);
+        }
+    }
+
+    private void rollbackIfPresent(TransactionStatus transactionStatus) {
+        if (transactionStatus != null) {
             transactionManager.rollback(transactionStatus);
         }
     }
@@ -157,13 +170,13 @@ public class CompositeHiveResourceDiffCollector extends BaseResourceDiffCollecto
             }
 
             intermediateEventsResolver.flush();
-            transactionManager.commit(transactionStatus);
+            commitIfPresent(transactionStatus);
             return new MetastoreEventsHandler();
         }
 
         @Override
         public void fail() {
-            transactionManager.rollback(transactionStatus);
+            rollbackIfPresent(transactionStatus);
         }
     }
 

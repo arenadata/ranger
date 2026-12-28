@@ -21,7 +21,10 @@ package org.apache.ranger.resource.mapper.hive.event.fetch;
 
 import static org.apache.ranger.resource.mapper.hive.event.MetastoreEntityDiffFactory.HIVE_SERVICE;
 
+import java.net.URI;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +47,7 @@ import org.apache.thrift.TException;
 @Slf4j
 public class HiveMetastoreSnapshotFetcher extends BaseHiveMetastoreFetcher {
     public static final long SNAPSHOT_EVENT_ID = -1L;
+    private static final String MALFORMED_LOCATION_KEY = "malformed";
 
     private final IMetaStoreClient metaStoreClient;
     private final ExecutorService executor;
@@ -111,10 +115,16 @@ public class HiveMetastoreSnapshotFetcher extends BaseHiveMetastoreFetcher {
     }
 
     private void snapshotMetastore(long diffId) throws TException {
+        // local to one attempt, so that a retried snapshot does not report skips of the failed attempt
+        Map<String, Integer> skippedByScheme = new TreeMap<>();
+
         for (String catalog : metaStoreClient.getCatalogs()) {
             for (String dbName : metaStoreClient.getAllDatabases(catalog)) {
                 Database database = metaStoreClient.getDatabase(catalog, dbName);
-                outputQueue.add(toCreateDiff(catalog, database, diffId));
+                String databaseName = fullName(catalog, database.getName());
+
+                addIfPresent(toCreateDiff(
+                    skippedByScheme, databaseName, database.getLocationUri(), userOwner(database), HiveEntityType.DATABASE, diffId));
 
                 List<String> allTables = metaStoreClient.getAllTables(catalog, dbName);
 
@@ -126,35 +136,54 @@ public class HiveMetastoreSnapshotFetcher extends BaseHiveMetastoreFetcher {
                             continue;
                         }
 
-                        outputQueue.add(toCreateDiff(table, tableName, diffId));
+                        addIfPresent(toCreateDiff(skippedByScheme, tableName, table.getSd().getLocation(),
+                            userOwner(table), HiveEntityType.TABLE, diffId));
                     }
                 }
             }
         }
 
+        if (!skippedByScheme.isEmpty()) {
+            log.info("Hive metastore snapshot finished, skipped entities by location scheme: {}", skippedByScheme);
+        }
+
         outputQueue.add(ResourceDiffStreamRecord.endOfStreamRecord());
     }
 
-    private ResourceMappingDiff toCreateDiff(String catalog, Database database, long diffId) {
-        log.debug("Saving new db from metastore: {}", database.getName());
+    private ResourceMappingDiff toCreateDiff(
+        Map<String, Integer> skippedByScheme, String name, String location, String owner, HiveEntityType type, long diffId) {
+        ResourceMappingDiff diff;
 
-        return MetastoreEntityDiffFactory.createEntity(
-            fullName(catalog, database.getName()),
-            HiveEntityType.DATABASE,
-            database.getLocationUri(),
-            userOwner(database),
-            diffId);
+        try {
+            diff = MetastoreEntityDiffFactory.createEntity(name, type, location, owner, diffId);
+        } catch (IllegalArgumentException e) {
+            logSkippedEntity(skippedByScheme, name, location);
+            return null;
+        }
+
+        log.debug("Saving new {} from metastore: {}", type, name);
+        return diff;
     }
 
-    private ResourceMappingDiff toCreateDiff(Table table, String name, long diffId) {
-        log.debug("Saving new table from metastore: {}", table.getTableName());
+    private void addIfPresent(ResourceMappingDiff diff) {
+        if (diff != null) {
+            outputQueue.add(diff);
+        }
+    }
 
-        return MetastoreEntityDiffFactory.createEntity(
-            name,
-            HiveEntityType.TABLE,
-            table.getSd().getLocation(),
-            userOwner(table),
-            diffId);
+    // neither the location nor the exception is logged: a location can carry credentials or a query token
+    private void logSkippedEntity(Map<String, Integer> skippedByScheme, String name, String location) {
+        String scheme;
+
+        try {
+            scheme = String.valueOf(URI.create(location).getScheme());
+        } catch (IllegalArgumentException malformedLocation) {
+            scheme = MALFORMED_LOCATION_KEY;
+        }
+
+        if (skippedByScheme.merge(scheme, 1, Integer::sum) == 1) {
+            log.warn("Skipping Hive entities with location scheme '{}', first skipped entity '{}'", scheme, name);
+        }
     }
 
     @Override

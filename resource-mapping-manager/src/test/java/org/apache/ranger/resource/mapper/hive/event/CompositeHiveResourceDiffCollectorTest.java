@@ -187,6 +187,58 @@ class CompositeHiveResourceDiffCollectorTest {
         checkTxRollback(records);
     }
 
+    @Test
+    public void testNoCommitWhenSnapshotHasNoRecords() throws Exception {
+        List<ResourceDiffStreamRecord> records = Arrays.asList(
+            newStateRecord(SNAPSHOT_STARTED),
+            newStateRecord(SNAPSHOT_FINISHED),
+            newStateRecord(EVENTS_STARTED),
+            new DummyRecord(1)
+        );
+
+        for (ResourceDiffStreamRecord record : records) {
+            diffCollector.handle(record);
+        }
+
+        assertTrue(transactionManager.isCommited.isEmpty());
+        assertEquals(Collections.singletonList(new DummyRecord(1)), mockDiffCollectorDelegate.handledRecords);
+    }
+
+    @Test
+    public void testNoCommitWhenSnapshotAndIntermediatePhaseHaveNoRecords() throws Exception {
+        List<ResourceDiffStreamRecord> records = Arrays.asList(
+            newStateRecord(SNAPSHOT_STARTED),
+            newStateRecord(SNAPSHOT_FINISHED),
+            newStateRecord(INTERMEDIATE_EVENTS_STARTED),
+            newStateRecord(INTERMEDIATE_EVENTS_FINISHED),
+            newStateRecord(EVENTS_STARTED)
+        );
+
+        for (ResourceDiffStreamRecord record : records) {
+            diffCollector.handle(record);
+        }
+
+        assertTrue(transactionManager.isCommited.isEmpty());
+    }
+
+    @Test
+    public void testNoRollbackWhenIntermediatePhaseFailsWithoutOpenTransaction() {
+        List<ResourceDiffStreamRecord> records = Arrays.asList(
+            newStateRecord(SNAPSHOT_STARTED),
+            newStateRecord(SNAPSHOT_FINISHED),
+            newStateRecord(INTERMEDIATE_EVENTS_STARTED),
+            new FailingRecord()
+        );
+
+        assertThrows(RetryException.class, () -> {
+            for (ResourceDiffStreamRecord record : records) {
+                diffCollector.handle(record);
+            }
+        });
+
+        assertTrue(transactionManager.isRollbacked.isEmpty());
+    }
+
     private void checkTxRollback(List<ResourceDiffStreamRecord> records) {
         assertThrows(RetryException.class, () -> {
             for (ResourceDiffStreamRecord record : records) {
@@ -258,12 +310,21 @@ class CompositeHiveResourceDiffCollectorTest {
 
         @Override
         public void commit(TransactionStatus status) throws TransactionException {
+            requireStatus(status);
             isCommited.put(status, true);
         }
 
         @Override
         public void rollback(TransactionStatus status) throws TransactionException {
+            requireStatus(status);
             isRollbacked.put(status, true);
+        }
+
+        // same check as Spring AbstractPlatformTransactionManager
+        private static void requireStatus(TransactionStatus status) {
+            if (status == null) {
+                throw new IllegalArgumentException("TransactionStatus must not be null");
+            }
         }
     }
 
