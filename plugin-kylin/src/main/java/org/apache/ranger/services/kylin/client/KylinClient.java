@@ -71,7 +71,7 @@ public class KylinClient extends BaseClient {
 
 		this.kylinUrl = configs.get("kylin.url");
 		this.userName = configs.get("username");
-		this.password = configs.get("password");
+		this.password = BaseClient.resolveLookupPassword(configs, configs.get("password"));
 
 		if (StringUtils.isEmpty(this.kylinUrl)) {
 			LOG.error("No value found for configuration 'kylin.url'. Kylin resource lookup will fail.");

@@ -26,6 +26,8 @@ public class ConfigurationKeys {
     public static final String DB_JDBC_URL = "ranger.rmm.db.jdbc.url";
     public static final String DB_USERNAME = "ranger.rmm.db.username";
     public static final String DB_PASSWORD = "ranger.rmm.db.password";
+    public static final String DB_PASSWORD_CREDENTIAL_FILE = "ranger.rmm.db.password.credential.file";
+    public static final String DB_PASSWORD_ALIAS = "ranger.rmm.db.password.alias";
 
     public static final String DB_POOL_MAX_SIZE = "ranger.rmm.db.pool.size.max";
     public static final int DB_POOL_MAX_SIZE_DEFAULT = 10;

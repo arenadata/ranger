@@ -51,6 +51,7 @@ import org.apache.commons.lang3.Validate;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.ranger.authorization.hadoop.config.RangerPluginConfig;
 import org.apache.ranger.authorization.hadoop.utils.RangerCredentialProvider;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.authorization.utils.JsonUtils;
 import org.apache.ranger.authorization.utils.StringUtil;
 import org.slf4j.Logger;
@@ -324,8 +325,12 @@ public class RangerRESTClient {
 			pluginPropertyPrefix = "ranger.plugin";
 		}
 
-		String username = config.get(pluginPropertyPrefix + ".policy.rest.client.username");
-		String password = config.get(pluginPropertyPrefix + ".policy.rest.client.password");
+		String username       = config.get(pluginPropertyPrefix + ".policy.rest.client.username");
+		String password       = config.get(pluginPropertyPrefix + ".policy.rest.client.password");
+		String credentialFile = config.get(pluginPropertyPrefix + ".policy.rest.client.password.credential.file");
+		String alias          = config.get(pluginPropertyPrefix + ".policy.rest.client.password.alias");
+
+		password = RangerPasswordResolver.resolve(password, credentialFile, alias, pluginPropertyPrefix + ".policy.rest.client", LOG);
 
 		if (StringUtils.isNotBlank(username) && StringUtils.isNotBlank(password)) {
 			setBasicAuthFilter(username, password);

@@ -41,6 +41,7 @@ import org.apache.http.config.RegistryBuilder;
 import org.apache.http.impl.auth.SPNegoSchemeFactory;
 import org.apache.ranger.authorization.credutils.CredentialsProviderUtil;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.credentialapi.CredentialReader;
 import org.elasticsearch.action.admin.indices.open.OpenIndexRequest;
 import org.elasticsearch.client.RequestOptions;
@@ -58,8 +59,13 @@ public class ElasticSearchIndexBootStrapper extends Thread {
 
 	private static final Logger LOG = Logger.getLogger(ElasticSearchIndexBootStrapper.class.getName());
 
+	private static final org.slf4j.Logger CREDENTIAL_LOG = org.slf4j.LoggerFactory.getLogger(ElasticSearchIndexBootStrapper.class);
+
+	private static final String ES_CONFIG_PREFIX = "ranger.audit.elasticsearch";
 	private static final String ES_CONFIG_USERNAME = "ranger.audit.elasticsearch.user";
 	private static final String ES_CONFIG_PASSWORD = "ranger.audit.elasticsearch.password";
+	private static final String ES_CONFIG_PASSWORD_CREDENTIAL_FILE = "ranger.audit.elasticsearch.password.credential.file";
+	private static final String ES_CONFIG_PASSWORD_ALIAS = "ranger.audit.elasticsearch.password.alias";
 	private static final String ES_CONFIG_URLS = "ranger.audit.elasticsearch.urls";
 	private static final String ES_CONFIG_PORT = "ranger.audit.elasticsearch.port";
 	private static final String ES_CONFIG_PROTOCOL = "ranger.audit.elasticsearch.protocol";
@@ -120,15 +126,40 @@ public class ElasticSearchIndexBootStrapper extends Thread {
 				ES_RANGER_AUDIT_SCHEMA_FILE);
 		es_ranger_audit_schema_json = new String(Files.readAllBytes(es_schema_path), StandardCharsets.UTF_8);
 
+		String credentialFile = EmbeddedServerUtil.getConfig(ES_CONFIG_PASSWORD_CREDENTIAL_FILE);
+		String credentialPairAlias = EmbeddedServerUtil.getConfig(ES_CONFIG_PASSWORD_ALIAS);
 		String providerPath = EmbeddedServerUtil.getConfig(ES_CREDENTIAL_PROVIDER_PATH);
 		String credentialAlias = EmbeddedServerUtil.getConfig(ES_CREDENTIAL_ALIAS, ES_CONFIG_PASSWORD);
-		String keyStoreFileType = EmbeddedServerUtil.getConfig("ranger.keystore.file.type", KeyStore.getDefaultType());
-		if (providerPath != null && credentialAlias != null) {
-			password = CredentialReader.getDecryptedString(providerPath.trim(), credentialAlias.trim(), keyStoreFileType);
-			if (StringUtils.isBlank(password) || "none".equalsIgnoreCase(password.trim())) {
-				password = EmbeddedServerUtil.getConfig(ES_CONFIG_PASSWORD);
-			}
+		password = resolvePassword(password, credentialFile, credentialPairAlias, providerPath, credentialAlias);
+	}
+
+	/**
+	 * Resolves the optional password.credential.file / password.alias pair of the Elasticsearch password
+	 * property through the shared credential resolver. When the pair is absent, the legacy credential
+	 * provider path and alias are used as before, and the raw value of the password property is the last fallback.
+	 *
+	 * @param rawPassword the raw value of the password property
+	 * @param credentialFile the URI of the Hadoop credential store (jceks://, localjceks://, env://), may be null or empty
+	 * @param alias the alias of the credential in the store, may be null or empty
+	 * @param providerPath the legacy credential provider path, may be null
+	 * @param credentialAlias the legacy credential alias, may be null
+	 * @return the credential from the store when available, the raw password otherwise
+	 */
+	static String resolvePassword(String rawPassword, String credentialFile, String alias, String providerPath, String credentialAlias) {
+		if (StringUtils.isNotBlank(credentialFile) || StringUtils.isNotBlank(alias)) {
+			return RangerPasswordResolver.resolve(rawPassword, credentialFile, alias, ES_CONFIG_PREFIX, CREDENTIAL_LOG);
 		}
+
+		if (providerPath != null && credentialAlias != null) {
+			String keyStoreFileType = EmbeddedServerUtil.getConfig("ranger.keystore.file.type", KeyStore.getDefaultType());
+			String resolvedPassword = CredentialReader.getDecryptedString(providerPath.trim(), credentialAlias.trim(), keyStoreFileType);
+			if (StringUtils.isBlank(resolvedPassword) || "none".equalsIgnoreCase(resolvedPassword.trim())) {
+				return EmbeddedServerUtil.getConfig(ES_CONFIG_PASSWORD);
+			}
+			return resolvedPassword;
+		}
+
+		return rawPassword;
 	}
 
 	private String connectionString() {

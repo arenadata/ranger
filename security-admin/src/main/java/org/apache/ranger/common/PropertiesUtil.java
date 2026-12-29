@@ -34,6 +34,7 @@ import java.util.Properties;
 import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.biz.RangerBizUtil;
 import org.apache.ranger.credentialapi.CredentialReader;
 import org.apache.ranger.plugin.util.RangerCommonConstants;
@@ -51,7 +52,7 @@ public class PropertiesUtil extends PropertyPlaceholderConfigurer {
 	private static Map<String, String> propertiesMap         = new HashMap<>();
     protected List<String>             xmlPropertyConfigurer = new ArrayList<>();
 
-    private PropertiesUtil() {
+    PropertiesUtil() {
 
     }
 
@@ -99,6 +100,9 @@ public class PropertiesUtil extends PropertyPlaceholderConfigurer {
 				}
 			}
 		}
+		// update the truststore password from its optional credential pair; when the pair is absent
+		// the raw or legacy alias resolved value above is kept
+		resolvePasswordCredentialPair(props, "ranger.truststore.password", "ranger.truststore.password.credential.file", "ranger.truststore.password.alias");
 		System.setProperty("javax.net.ssl.trustStorePassword", propertiesMap.get("ranger.truststore.password"));
 	}
 
@@ -126,6 +130,9 @@ public class PropertiesUtil extends PropertyPlaceholderConfigurer {
 				}
 			}
 		}
+		// update the keystore password from its optional credential pair; when the pair is absent
+		// the raw or legacy alias resolved value above is kept
+		resolvePasswordCredentialPair(props, "ranger.keystore.password", "ranger.keystore.password.credential.file", "ranger.keystore.password.alias");
 		System.setProperty("javax.net.ssl.keyStorePassword", propertiesMap.get("ranger.keystore.password"));
 	}
 
@@ -156,6 +163,11 @@ public class PropertiesUtil extends PropertyPlaceholderConfigurer {
 			}
 		}
 	}
+
+	//update unixauth keystore and truststore credentials from their optional credential pairs; when a pair
+	//is absent the raw or legacy alias resolved value above is kept
+	resolvePasswordCredentialPair(props, "ranger.unixauth.keystore.password", "ranger.unixauth.keystore.password.credential.file", "ranger.unixauth.keystore.password.alias");
+	resolvePasswordCredentialPair(props, "ranger.unixauth.truststore.password", "ranger.unixauth.truststore.password.credential.file", "ranger.unixauth.truststore.password.alias");
 
 	//update credential from keystore
 	if(propertiesMap!=null && propertiesMap.containsKey("ranger.credential.provider.path") && propertiesMap.containsKey("ranger.jpa.jdbc.credential.alias")){
@@ -354,6 +366,31 @@ public class PropertiesUtil extends PropertyPlaceholderConfigurer {
 	}
 
 	super.processProperties(beanFactory, props);
+    }
+
+    /**
+     * Resolves the optional password.credential.file / password.alias pair of a password property
+     * through the shared credential resolver. When both properties of the pair are blank, the value
+     * already resolved (the raw value of the password property, or the value the legacy credential
+     * alias path put there) is kept as is. When the pair is set, the store is consulted: a non-blank
+     * stored value replaces the current value in both the property map and the given properties,
+     * otherwise one warning is logged and the current value is kept.
+     */
+    private static void resolvePasswordCredentialPair(Properties props, String passwordProperty, String credentialFileProperty, String aliasProperty) {
+	String credentialFile = propertiesMap.get(credentialFileProperty);
+	String alias          = propertiesMap.get(aliasProperty);
+
+	if (StringUtils.isBlank(credentialFile) && StringUtils.isBlank(alias)) {
+	    return;
+	}
+
+	String current  = propertiesMap.get(passwordProperty);
+	String resolved = RangerPasswordResolver.resolve(current, credentialFile, alias, passwordProperty, LOG);
+
+	if (resolved != current) { // a different reference means the store yielded the value
+	    propertiesMap.put(passwordProperty, resolved);
+	    props.put(passwordProperty, resolved);
+	}
     }
 
     public static String getProperty(String key, String defaultValue) {

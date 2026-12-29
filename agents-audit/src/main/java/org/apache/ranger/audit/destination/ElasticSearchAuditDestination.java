@@ -49,6 +49,7 @@ import org.apache.ranger.audit.model.AuthzAuditEvent;
 import org.apache.ranger.audit.provider.MiscUtil;
 import org.apache.ranger.authorization.credutils.CredentialsProviderUtil;
 import org.apache.ranger.authorization.credutils.kerberos.KerberosCredentialsProvider;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.elasticsearch.action.admin.indices.open.OpenIndexRequest;
 import org.elasticsearch.action.bulk.BulkItemResponse;
 import org.elasticsearch.action.bulk.BulkRequest;
@@ -74,6 +75,8 @@ public class ElasticSearchAuditDestination extends AuditDestination {
     public static final String CONFIG_PROTOCOL = "protocol";
     public static final String CONFIG_INDEX = "index";
     public static final String CONFIG_PREFIX = "ranger.audit.elasticsearch";
+    public static final String CONFIG_PASSWORD_CREDENTIAL_FILE = "password.credential.file";
+    public static final String CONFIG_PASSWORD_ALIAS = "password.alias";
     public static final String DEFAULT_INDEX = "ranger_audits";
 
     private String index = CONFIG_INDEX;
@@ -95,13 +98,30 @@ public class ElasticSearchAuditDestination extends AuditDestination {
         super.init(props, propPrefix);
         this.protocol = getStringProperty(props, propPrefix + "." + CONFIG_PROTOCOL, "http");
         this.user = getStringProperty(props, propPrefix + "." + CONFIG_USER, "");
-        this.password = getStringProperty(props, propPrefix + "." + CONFIG_PWRD, "");
+        this.password = resolvePassword(getStringProperty(props, propPrefix + "." + CONFIG_PWRD, ""),
+                                        getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD_CREDENTIAL_FILE, ""),
+                                        getStringProperty(props, propPrefix + "." + CONFIG_PASSWORD_ALIAS, ""));
         this.port = MiscUtil.getIntProperty(props, propPrefix + "." + CONFIG_PORT, 9200);
         this.index = getStringProperty(props, propPrefix + "." + CONFIG_INDEX, DEFAULT_INDEX);
         this.hosts = getHosts();
 
         LOG.info("Connecting to ElasticSearch: {}", connectionString());
         getClient(); // Initialize client
+    }
+
+    /**
+     * Resolves the optional password.credential.file / password.alias pair of the Elasticsearch password
+     * property. When the pair is absent, incomplete, or the credential cannot be read, the raw value of
+     * the password property is returned and a warning (never containing the password itself) is logged.
+     *
+     * @param password the raw value of the password property, returned as is when the credential pair cannot be used
+     * @param credentialFile the URI of the Hadoop credential store (jceks://, localjceks://, env://), may be null or empty
+     * @param alias the alias of the credential in the store, may be null or empty
+     * @return the credential from the store when both properties are set and the store yields a non-blank value,
+     * the raw password otherwise
+     */
+    public static String resolvePassword(String password, String credentialFile, String alias) {
+        return RangerPasswordResolver.resolve(password, credentialFile, alias, CONFIG_PREFIX, LOG);
     }
 
     private String connectionString() {

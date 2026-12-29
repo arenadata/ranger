@@ -22,6 +22,8 @@ package org.apache.ranger.resource.mapper.config;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_DRIVER_CLASSNAME;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_JDBC_URL;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_PASSWORD;
+import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_PASSWORD_ALIAS;
+import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_PASSWORD_CREDENTIAL_FILE;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_POOL_CONNECTION_TIMEOUT;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_POOL_CONNECTION_TIMEOUT_DEFAULT;
 import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.DB_POOL_IDLE_TIMEOUT;
@@ -44,9 +46,12 @@ import static org.apache.ranger.resource.mapper.config.ConfigurationKeys.RMM_KRB
 
 import com.zaxxer.hikari.HikariConfig;
 import java.util.Optional;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.resource.mapper.event.retry.RetryStrategy;
 
+@Slf4j
 public class ResourceMappingManagerConfig extends Configuration {
     private static final String CONFIG_FILE = "ranger-rmm-site.xml";
     private static final String DEFAULT_CONFIG_FILE = "ranger-rmm-default.xml";
@@ -64,7 +69,18 @@ public class ResourceMappingManagerConfig extends Configuration {
         configuration.setDriverClassName(getOrThrow(DB_DRIVER_CLASSNAME));
         configuration.setJdbcUrl(getOrThrow(DB_JDBC_URL));
         configuration.setUsername(getOrThrow(DB_USERNAME));
-        configuration.setPassword(getOrThrow(DB_PASSWORD));
+        String password = RangerPasswordResolver.resolve(
+            get(DB_PASSWORD),
+            get(DB_PASSWORD_CREDENTIAL_FILE),
+            get(DB_PASSWORD_ALIAS),
+            "ranger.rmm.db",
+            log);
+
+        if (password == null) {
+            throw new IllegalArgumentException("Missing required option: " + DB_PASSWORD);
+        }
+
+        configuration.setPassword(password);
 
         configuration.setMaximumPoolSize(
             getInt(DB_POOL_MAX_SIZE, DB_POOL_MAX_SIZE_DEFAULT)

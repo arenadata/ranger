@@ -28,6 +28,7 @@ import javax.servlet.ServletContext;
 import javax.servlet.http.HttpServletRequest;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.common.PropertiesUtil;
 import org.apache.ranger.common.UserSessionBase;
 import org.apache.ranger.security.context.RangerContextHolder;
@@ -91,6 +92,14 @@ public class CLIUtil {
 	public void authenticate() throws Exception {
 		String user = PropertiesUtil.getProperty("xa.cli.user");
 		String pwd = PropertiesUtil.getProperty("xa.cli.password");
+		String alias = PropertiesUtil.getProperty("xa.cli.password.credential.alias");
+
+		if (StringUtils.isNotBlank(alias)) {
+			// the CLI has no dedicated credential file property, the admin-wide store is used; without an
+			// alias the raw password is used silently
+			pwd = RangerPasswordResolver.resolve(pwd, PropertiesUtil.getProperty("ranger.credential.provider.path"), alias, "xa.cli", logger);
+		}
+
 		logger.info("Authenticating user:" + user);
 		securityHandler.login(user, pwd, context);
 	}

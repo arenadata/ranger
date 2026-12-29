@@ -210,6 +210,8 @@ public class PrestoClient extends BaseClient implements Closeable {
         String     url             = prop.getProperty("jdbc.url");
 
         Properties prestoProperties = new Properties();
+        String     rawPwd           = prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD);
+        String     resolvedPwd      = BaseClient.resolveLookupPassword(connectionProperties, rawPwd);
         String     decryptedPwd     = null;
 
         try {
@@ -224,8 +226,8 @@ public class PrestoClient extends BaseClient implements Closeable {
 
         prestoProperties.put(PRESTO_USER_NAME_PROP, prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_USER_NAME_PROP));
 
-        if (prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD) != null) {
-            prestoProperties.put(PRESTO_PASSWORD_PROP, prop.getProperty(HadoopConfigHolder.RANGER_LOGIN_PASSWORD));
+        if (rawPwd != null || resolvedPwd != rawPwd) {
+            prestoProperties.put(PRESTO_PASSWORD_PROP, resolvedPwd);
         }
 
         if (driverClassName != null) {
