@@ -14,6 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+
 name: Release readiness
 run-name: ${{ inputs.mode == 'inspect' && 'line' || inputs.mode == 'dependencies' && 'dependencies' || inputs.mode == 'history' && 'history' || 'publication' }} / ${{ inputs.request_id }}
 on:
@@ -53,12 +54,6 @@ jobs:
       line_version: ${{ inputs.line_version }}
       expected_head_sha: ${{ inputs.expected_head_sha }}
       compare_refs: ${{ inputs.compare_refs }}
-      # mode=dependencies: static values of this project, copied from its publisher workflow (flags and profiles
-      # only, no goals or tasks). Maven: the publisher's JDK (JDK-activated profiles change the graph). Gradle: the
-      # highest JDK the publisher uses. The build runs in eclipse-temurin:<java_version>-jdk (java_distribution:
-      # temurin only). maven_server_ids: the ids of the repositories the build reads from GitHub Packages; they get the
-      # workflow token and resolve from https://maven.pkg.github.com/<owner>/*. maven_mirrors (`<id> <https url>` per
-      # line) points other ids at one registry, for an id that names two hosts across the modules.
       build_tool: maven
       build_command: mvn
       java_version: '25'
@@ -66,6 +61,3 @@ jobs:
       maven_server_ids: arenadata
       build_args: |
         -DskipTests=true -Dcheckstyle.skip=true -Djacoco.skip=true -Dpmd.skip=true -Drat.skip=true -Dspotbugs.skip=true -Denunciate.skip=true
-      # mode=history: the upstream repository whose release tags bound the comparison (default: the root of the fork
-      # network, e.g. apache/hadoop for arenadata/hadoop) and paths that differ between line branches by design
-      # (.github/ and .readiness/ always do). Set them only when the defaults are wrong.

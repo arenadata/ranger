@@ -15,110 +15,190 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Regenerates .readiness/publication.yaml for ADRM using Ranger's staged Maven build.
-# All deploy steps write to a sandbox directory managed by arenadata/adrm-checks. Run it by hand
-# to refresh the manifest (the pull-request job opens a pull request when the module/file set changed); on pull
-# requests that touch the build it fails when the manifest is stale.
 name: Publication manifest
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - '**/pom.xml'
+      - '.mvn/**'
       - '.github/scripts/build-ranger.sh'
-      - '.github/workflows/publication-manifest.yml'
       - '.github/workflows/publish.yml'
+      - '.github/workflows/publication-manifest.yml'
       - '.readiness/publication.yaml'
 
-permissions:
-  contents: read
-
-env:
-  MAVEN_ARGS: -B -V -e -ntp -DskipTests=true -Dcheckstyle.skip=true -Djacoco.skip=true -Dpmd.skip=true -Drat.skip=true -Dspotbugs.skip=true -Denunciate.skip=true
+permissions: {}
 
 jobs:
   manifest:
-    # The bot's own manifest pull request was just produced by this workflow: do not rebuild to re-check it.
-    if: github.event_name != 'pull_request' || github.head_ref != 'readiness/publication-manifest'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+      (github.event_name == 'pull_request' &&
+       !(github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.user.login == 'github-actions[bot]' &&
+         startsWith(github.head_ref, 'readiness/publication-manifest')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: read
     outputs:
       changed: ${{ steps.manifest.outputs.changed }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      with:
-        persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-    - name: Setup build JDK
-      uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-      with:
-        distribution: temurin
-        java-version: '25'
-        server-id: arenadata
-        server-username: GITHUB_ACTOR
-        server-password: GITHUB_TOKEN
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          server-id: arenadata
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
 
-    - name: Redirect the publisher to a sandbox
-      id: sandbox
-      uses: arenadata/adrm-checks/actions/sandbox@2342bc825d74fa179f9f0e894d838d57258e8dd6
-      with:
-        tool: maven
-        deploy-plugin-major: '2'   # maven-deploy-plugin 2.8.2 via the parent org.apache:apache:20
+      - name: Redirect the publisher to a sandbox
+        id: sandbox
+        uses: arenadata/adrm-checks/actions/sandbox@2342bc825d74fa179f9f0e894d838d57258e8dd6
+        with:
+          tool: maven
+          deploy-plugin-major: '2'
 
-    - name: Deploy the build into the sandbox
-      run: bash .github/scripts/build-ranger.sh deploy $MAVEN_ARGS
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish to the local sandbox
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/build-ranger.sh deploy -B -V -ntp -DskipTests=true -Dcheckstyle.skip=true -Djacoco.skip=true -Dpmd.skip=true -Drat.skip=true -Dspotbugs.skip=true -Denunciate.skip=true
 
-    - name: Generate the manifest from the sandbox
-      id: manifest
-      uses: arenadata/adrm-checks/actions/manifest@2342bc825d74fa179f9f0e894d838d57258e8dd6
-      with:
-        sandbox: ${{ steps.sandbox.outputs.dir }}
-        invocations: '1'
+      - name: Generate the manifest from the sandbox
+        id: manifest
+        uses: arenadata/adrm-checks/actions/manifest@2342bc825d74fa179f9f0e894d838d57258e8dd6
+        with:
+          sandbox: ${{ steps.sandbox.outputs.dir }}
+          invocations: '1'
 
-    - name: Hand the manifest over to the pull-request job
-      if: steps.manifest.outputs.changed == 'true' && github.event_name == 'workflow_dispatch'
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: publication-manifest
-        path: .readiness/publication.yaml
-        if-no-files-found: error
-        retention-days: 1
+      - name: Prepare the licensed manifest
+        if: steps.manifest.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          file=.readiness/publication.yaml
+          mkdir "$RUNNER_TEMP/manifest"
+          # The generator replaces all comments. Reuse the license at the top of this workflow.
+          sed -n '1,/^$/p' .github/workflows/publication-manifest.yml > "$RUNNER_TEMP/manifest/publication.yaml"
+          cat "$file" >> "$RUNNER_TEMP/manifest/publication.yaml"
+          cp "$RUNNER_TEMP/manifest/publication.yaml" "$file"
 
-    - name: Fail the pull request check when the manifest is stale
-      if: steps.manifest.outputs.changed == 'true' && github.event_name == 'pull_request'
-      run: |
-        git --no-pager diff -- .readiness/publication.yaml
-        echo "::error::.readiness/publication.yaml is stale; run the Publication manifest workflow"; exit 1
+      - name: Fail on a stale manifest
+        if: github.event_name == 'pull_request' && steps.manifest.outputs.changed == 'true'
+        run: |
+          git --no-pager diff -- .readiness/publication.yaml
+          echo "::error::Run Publication manifest on the target branch to refresh .readiness/publication.yaml"
+          exit 1
+
+      - name: Upload only the generated manifest
+        if: github.event_name == 'workflow_dispatch' && steps.manifest.outputs.changed == 'true'
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publication-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/manifest/publication.yaml
+          if-no-files-found: error
+          retention-days: 1
 
   pull-request:
-    # Commits the manifest artifact of the manifest job and opens the pull request.
     needs: manifest
-    if: needs.manifest.outputs.changed == 'true' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-22.04
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && needs.manifest.outputs.changed == 'true' && needs.manifest.outputs.artifact_id != ''
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
+    concurrency:
+      group: publication-manifest-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .readiness
 
-    - name: Take the manifest of the manifest job
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      with:
-        name: publication-manifest
-        path: .readiness
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.manifest.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/incoming
 
-    - name: Open a pull request when the module/file set changed
-      uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7
-      with:
-        # Commit only the manifest
-        add-paths: .readiness/publication.yaml
-        branch: readiness/publication-manifest
-        title: 'readiness: refresh publication manifest'
-        commit-message: 'readiness: refresh publication manifest from the publisher sandbox'
-        body: 'The module/file set produced by the publisher differs from .readiness/publication.yaml. Review the diff: added entries are new publications, removed entries are publications that disappeared.'
+      - name: Commit only the manifest from this run
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/incoming/publication.yaml"
+          file=.readiness/publication.yaml
+          [[ -f "$src" && ! -L "$src" && ! -L .readiness && ! -L "$file" ]]
+          grep -Fxq 'schema: adrm/publication-manifest/v1' "$src"
+          grep -Fxq "project: $GITHUB_REPOSITORY" "$src"
+          grep -Fxq "  sourceSha: $GITHUB_SHA" "$src"
+          install -Dm644 "$src" "$file"
+          git add -- "$file"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'readiness: refresh publication manifest from the publisher sandbox' -- "$file"
+          echo 'created=true' >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the manifest pull request
+        if: steps.commit.outputs.created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          base=$GITHUB_REF_NAME
+          pulls="repos/$GITHUB_REPOSITORY/pulls"
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          # Ask gh for credentials over Git's helper protocol, only for this command.
+          authenticated_git() {
+            git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' "$@"
+          }
+          open_pr() {
+            gh api --method GET "$pulls" -f state=open -f "base=$base" \
+              -f "head=$GITHUB_REPOSITORY_OWNER:$1" --jq '.[0].number // empty'
+          }
+
+          # Reuse a PR opened by the previous workflow, otherwise isolate each release line.
+          branch=readiness/publication-manifest
+          number=$(open_pr "$branch")
+          if [[ -z "$number" ]]; then
+            branch="readiness/publication-manifest-$base"
+            number=$(open_pr "$branch")
+          fi
+          ref="refs/heads/$branch"
+          current=$(authenticated_git ls-remote --refs "$remote" "refs/heads/$base" "$ref")
+          base_sha=$(awk -v ref="refs/heads/$base" '$2 == ref { print $1 }' <<< "$current")
+          old_sha=$(awk -v ref="$ref" '$2 == ref { print $1 }' <<< "$current")
+          if [[ "$base_sha" != "$GITHUB_SHA" || "$branch" == "$base" ]]; then
+            echo "::error::The target branch changed. Run Publication manifest again."
+            exit 1
+          fi
+          if [[ -n "$old_sha" ]]; then
+            # Do not overwrite manual edits to the bot branch.
+            managed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$old_sha" \
+              --jq '.committer.login == "github-actions[bot]" and [.files[].filename] == [".readiness/publication.yaml"]')
+            if [[ "$managed" != true ]]; then
+              echo "::error::The manifest branch contains manual changes."
+              exit 1
+            fi
+          fi
+          authenticated_git push --force-with-lease="$ref:$old_sha" "$remote" "HEAD:$ref"
+
+          title='readiness: refresh publication manifest'
+          body='The module/file set produced by the publisher differs from .readiness/publication.yaml. Review the diff for new and removed publications.'
+          if [[ -n "$number" ]]; then
+            gh api --method PATCH "$pulls/$number" -f "title=$title" -f "body=$body" --jq .html_url
+          else
+            gh api --method POST "$pulls" -f "head=$branch" -f "base=$base" \
+              -f "title=$title" -f "body=$body" --jq .html_url
+          fi
