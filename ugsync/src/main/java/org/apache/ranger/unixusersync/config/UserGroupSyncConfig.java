@@ -34,6 +34,7 @@ import java.util.StringTokenizer;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.conf.Configuration;
 //import org.apache.hadoop.security.alias.BouncyCastleFipsKeyStoreProvider;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.credentialapi.CredentialReader;
 import org.apache.ranger.plugin.util.RangerCommonConstants;
 import org.apache.ranger.plugin.util.XMLUtils;
@@ -49,6 +50,10 @@ public class UserGroupSyncConfig  {
 
 	public static final String CONFIG_FILE = "ranger-ugsync-site.xml";
 	private static final Logger LOG = LoggerFactory.getLogger(UserGroupSyncConfig.class);
+
+	// a private String instance the credential resolver can only return by identity when it falls back to the
+	// raw password; callers detect a store miss without duplicating the resolver rule
+	private static final String CREDENTIAL_PAIR_SENTINEL = new String(new char[0]);
 
 	public static final String DEFAULT_CONFIG_FILE = "ranger-ugsync-default.xml";
 
@@ -90,11 +95,19 @@ public class UserGroupSyncConfig  {
 
 	private static final String SSL_KEYSTORE_PATH_PASSWORD_ALIAS = "usersync.ssl.key.password";
 
+	private static final String SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_FILE  = SSL_KEYSTORE_PATH_PASSWORD_PARAM + ".credential.file";
+
+	private static final String SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS = SSL_KEYSTORE_PATH_PASSWORD_PARAM + ".alias";
+
 	private static final String SSL_TRUSTSTORE_PATH_PARAM = "ranger.usersync.truststore.file";
 
 	private static final String SSL_TRUSTSTORE_PATH_PASSWORD_PARAM = "ranger.usersync.truststore.password";
 
 	private static final String SSL_TRUSTSTORE_PATH_PASSWORD_ALIAS = "usersync.ssl.truststore.password";
+
+	private static final String SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_FILE  = SSL_TRUSTSTORE_PATH_PASSWORD_PARAM + ".credential.file";
+
+	private static final String SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS = SSL_TRUSTSTORE_PATH_PASSWORD_PARAM + ".alias";
 
 	private static final String UGSYNC_SLEEP_TIME_IN_MILLIS_BETWEEN_CYCLE_PARAM = "ranger.usersync.sleeptimeinmillisbetweensynccycle";
 
@@ -131,6 +144,10 @@ public class UserGroupSyncConfig  {
 	private static final String LGSYNC_LDAP_BIND_ALIAS = "ranger.usersync.ldap.bindalias";
 
 	private static final String LGSYNC_LDAP_BIND_PASSWORD = "ranger.usersync.ldap.ldapbindpassword";
+
+	private static final String LGSYNC_LDAP_BIND_PASSWORD_CREDENTIAL_FILE  = LGSYNC_LDAP_BIND_PASSWORD + ".credential.file";
+
+	private static final String LGSYNC_LDAP_BIND_PASSWORD_CREDENTIAL_ALIAS = LGSYNC_LDAP_BIND_PASSWORD + ".alias";
 
 	private static final String LGSYNC_LDAP_AUTHENTICATION_MECHANISM = "ranger.usersync.ldap.authentication.mechanism";
 	private static final String DEFAULT_AUTHENTICATION_MECHANISM = "simple";
@@ -242,6 +259,10 @@ public class UserGroupSyncConfig  {
 
 	private static final String SYNC_POLICY_MGR_PASSWORD = "ranger.usersync.policymgr.password";
 
+	private static final String SYNC_POLICY_MGR_PASSWORD_CREDENTIAL_FILE  = SYNC_POLICY_MGR_PASSWORD + ".credential.file";
+
+	private static final String SYNC_POLICY_MGR_PASSWORD_CREDENTIAL_ALIAS = SYNC_POLICY_MGR_PASSWORD + ".alias";
+
 	private static final String SYNC_POLICY_MGR_USERNAME = "ranger.usersync.policymgr.username";
 
 	private static final String SYNC_POLICY_MGR_MAX_RETRY_ATTEMPTS = "ranger.usersync.policymgr.max.retry.attempts";
@@ -321,6 +342,12 @@ public class UserGroupSyncConfig  {
 
 	private UserGroupSyncConfig() {
 		init();
+	}
+
+	// for tests only: initialises the given properties and nothing else, so a test can drive the
+	// getters without the global singleton and its loaded configuration
+	UserGroupSyncConfig(Properties prop) {
+		this.prop = prop;
 	}
 
 	private void init() {
@@ -449,9 +476,33 @@ public class UserGroupSyncConfig  {
 	}
 
 
+	/**
+	 * Resolves the optional password.credential.file / password.alias pair of a password property before
+	 * the legacy credential alias path runs. When both properties of the pair are blank, the sentinel is
+	 * returned without consulting the credential store, so the legacy path keeps running as before.
+	 * Otherwise the shared resolver is asked with the sentinel as the raw password: a result that is not
+	 * the sentinel (reference comparison) is the value read from the store, while the sentinel means the
+	 * pair could not be resolved (exactly one warning without the secret was logged) and the legacy path
+	 * must run.
+	 */
+	private String resolveCredentialPair(String credentialFileProperty, String aliasProperty, String propertyPrefix) {
+		String credentialFile = prop.getProperty(credentialFileProperty);
+		String alias          = prop.getProperty(aliasProperty);
+
+		if (StringUtils.isBlank(credentialFile) && StringUtils.isBlank(alias)) {
+			return CREDENTIAL_PAIR_SENTINEL;
+		}
+
+		return RangerPasswordResolver.resolve(CREDENTIAL_PAIR_SENTINEL, credentialFile, alias, propertyPrefix, LOG);
+	}
+
 	public String getSSLKeyStorePathPassword() {
 		if (prop == null) {
 			return null;
+		}
+		String resolvedFromCredentialPair = resolveCredentialPair(SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_FILE, SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS, SSL_KEYSTORE_PATH_PASSWORD_PARAM);
+		if (resolvedFromCredentialPair != CREDENTIAL_PAIR_SENTINEL) { // a different reference means the store yielded the password
+			return resolvedFromCredentialPair;
 		}
 		if(prop.containsKey(LGSYNC_LDAP_BIND_KEYSTORE)){
 			String path=prop.getProperty(LGSYNC_LDAP_BIND_KEYSTORE);
@@ -480,6 +531,10 @@ public class UserGroupSyncConfig  {
 	public String getSSLTrustStorePathPassword() {
 		if (prop == null) {
 			return null;
+		}
+		String resolvedFromCredentialPair = resolveCredentialPair(SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_FILE, SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS, SSL_TRUSTSTORE_PATH_PASSWORD_PARAM);
+		if (resolvedFromCredentialPair != CREDENTIAL_PAIR_SENTINEL) { // a different reference means the store yielded the password
+			return resolvedFromCredentialPair;
 		}
 		if(prop.containsKey(LGSYNC_LDAP_BIND_KEYSTORE)){
 			String path=prop.getProperty(LGSYNC_LDAP_BIND_KEYSTORE);
@@ -634,6 +689,10 @@ public class UserGroupSyncConfig  {
 		//update credential from keystore
 		if (prop == null) {
 			return null;
+		}
+		String resolvedFromCredentialPair = resolveCredentialPair(LGSYNC_LDAP_BIND_PASSWORD_CREDENTIAL_FILE, LGSYNC_LDAP_BIND_PASSWORD_CREDENTIAL_ALIAS, LGSYNC_LDAP_BIND_PASSWORD);
+		if (resolvedFromCredentialPair != CREDENTIAL_PAIR_SENTINEL) { // a different reference means the store yielded the password
+			return resolvedFromCredentialPair;
 		}
 		if(prop.containsKey(LGSYNC_LDAP_BIND_KEYSTORE)){
 			String path=prop.getProperty(LGSYNC_LDAP_BIND_KEYSTORE);
@@ -996,6 +1055,13 @@ public class UserGroupSyncConfig  {
 	public String getPolicyMgrPassword(){
 		//update credential from keystore
 		String password=null;
+		if (prop == null) {
+			return null;
+		}
+		String resolvedFromCredentialPair = resolveCredentialPair(SYNC_POLICY_MGR_PASSWORD_CREDENTIAL_FILE, SYNC_POLICY_MGR_PASSWORD_CREDENTIAL_ALIAS, SYNC_POLICY_MGR_PASSWORD);
+		if (resolvedFromCredentialPair != CREDENTIAL_PAIR_SENTINEL) { // a different reference means the store yielded the password
+			return resolvedFromCredentialPair;
+		}
 		if(prop!=null && prop.containsKey(SYNC_POLICY_MGR_KEYSTORE)){
 			password=prop.getProperty(SYNC_POLICY_MGR_PASSWORD);
 			if(password!=null && !password.isEmpty()){

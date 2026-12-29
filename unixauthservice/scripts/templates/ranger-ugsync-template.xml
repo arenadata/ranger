@@ -66,6 +66,14 @@
 		<value></value>
 	</property>
 	<property>
+		<name>ranger.usersync.ldap.ldapbindpassword.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.usersync.ldap.ldapbindpassword.alias</name>
+		<value></value>
+	</property>
+	<property>
 		<name>ranger.usersync.ldap.searchBase</name>
 		<value></value>
 	</property>
@@ -182,6 +190,14 @@
 		<value></value>
 	</property>
 	<property>
+		<name>ranger.usersync.policymgr.password.credential.file</name>
+		<value></value>
+	</property>
+	<property>
+		<name>ranger.usersync.policymgr.password.alias</name>
+		<value></value>
+	</property>
+	<property>
 		<name>ranger.usersync.sync.source</name>
 		<value></value>
 	</property>
@@ -197,12 +213,28 @@
 		<name>ranger.usersync.kerberos.keytab</name>
 		<value></value>
 	</property>
-	<property>
+    <property>
       <name>ranger.usersync.keystore.password</name>
       <value></value>
     </property>
     <property>
+      <name>ranger.usersync.keystore.password.credential.file</name>
+      <value></value>
+    </property>
+    <property>
+      <name>ranger.usersync.keystore.password.alias</name>
+      <value></value>
+    </property>
+    <property>
       <name>ranger.usersync.truststore.password</name>
+      <value></value>
+    </property>
+    <property>
+      <name>ranger.usersync.truststore.password.credential.file</name>
+      <value></value>
+    </property>
+    <property>
+      <name>ranger.usersync.truststore.password.alias</name>
       <value></value>
     </property>
     <property>

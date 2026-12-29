@@ -19,6 +19,8 @@
 
 package org.apache.ranger.authentication;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.ranger.authorization.hadoop.utils.RangerPasswordResolver;
 import org.apache.ranger.credentialapi.CredentialReader;
 import org.apache.ranger.plugin.util.XMLUtils;
 import org.apache.ranger.unixusersync.config.UserGroupSyncConfig;
@@ -55,6 +57,10 @@ import java.util.Set;
 public class UnixAuthenticationService {
     private static final Logger LOG = LoggerFactory.getLogger(UnixAuthenticationService.class);
 
+    // a private String instance the credential resolver can only return by identity when it falls back to the
+    // raw password; callers detect a store miss without duplicating the resolver rule
+    private static final String CREDENTIAL_PAIR_SENTINEL = new String(new char[0]);
+
     private static final String serviceName                          = "UnixAuthenticationService";
     private static final String SSL_ALGORITHM                        = "TLSv1.2";
     private static final String REMOTE_LOGIN_AUTH_SERVICE_PORT_PARAM = "ranger.usersync.port";
@@ -64,6 +70,14 @@ public class UnixAuthenticationService {
     private static final String SSL_TRUSTSTORE_FILE_TYPE_PARAM       = "ranger.truststore.file.type";
     private static final String SSL_KEYSTORE_PATH_PASSWORD_ALIAS     = "usersync.ssl.key.password";
     private static final String SSL_TRUSTSTORE_PATH_PASSWORD_ALIAS   = "usersync.ssl.truststore.password";
+    // the UserSync password properties: the credential pairs reuse the UserSync property names so one
+    // configuration serves both processes
+    private static final String SSL_KEYSTORE_PATH_PASSWORD                    = "ranger.usersync.keystore.password";
+    private static final String SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_FILE    = SSL_KEYSTORE_PATH_PASSWORD + ".credential.file";
+    private static final String SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS   = SSL_KEYSTORE_PATH_PASSWORD + ".alias";
+    private static final String SSL_TRUSTSTORE_PATH_PASSWORD                  = "ranger.usersync.truststore.password";
+    private static final String SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_FILE  = SSL_TRUSTSTORE_PATH_PASSWORD + ".credential.file";
+    private static final String SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS = SSL_TRUSTSTORE_PATH_PASSWORD + ".alias";
     private static final String CRED_VALIDATOR_PROG                  = "ranger.usersync.passwordvalidator.path";
     private static final String ADMIN_USER_LIST_PARAM                = "admin.users";
     private static final String ADMIN_ROLE_LIST_PARAM                = "admin.roleNames";
@@ -87,10 +101,10 @@ public class UnixAuthenticationService {
 
     private String adminRoleNames;
     private String keyStorePath;
-    private String keyStorePathPassword;
+    String keyStorePathPassword;   // package-private for tests; production code only assigns it in resolveStorePasswords
     private String keyStoreType;
     private String trustStorePath;
-    private String trustStorePathPassword;
+    String trustStorePathPassword; // package-private for tests; production code only assigns it in resolveStorePasswords
     private String trustStoreType;
     private List<String> enabledProtocolsList;
     private List<String> enabledCipherSuiteList;
@@ -274,33 +288,11 @@ public class UnixAuthenticationService {
             XMLUtils.loadConfig(fn, prop);
         }
 
-        String credStoreFileName = prop.getProperty(CREDSTORE_FILENAME_PARAM);
         keyStorePath   = prop.getProperty(SSL_KEYSTORE_PATH_PARAM);
         trustStorePath = prop.getProperty(SSL_TRUSTSTORE_PATH_PARAM);
-        keyStoreType   = prop.getProperty(SSL_KEYSTORE_FILE_TYPE_PARAM, KeyStore.getDefaultType());
-        trustStoreType = prop.getProperty(SSL_TRUSTSTORE_FILE_TYPE_PARAM, KeyStore.getDefaultType());
 
-        if (credStoreFileName == null) {
-            throw new RuntimeException("Credential file is not defined. param = [" + CREDSTORE_FILENAME_PARAM + "]");
-        }
+        resolveStorePasswords(prop);
 
-        File credFile = new File(credStoreFileName);
-
-        if (!credFile.exists()) {
-            throw new RuntimeException("Credential file [" + credStoreFileName + "]: does not exists.");
-        }
-
-        if (!credFile.canRead()) {
-            throw new RuntimeException("Credential file [" + credStoreFileName + "]: can not be read.");
-        }
-
-        if ("bcfks".equalsIgnoreCase(keyStoreType)) {
-            String crendentialProviderPrefixBcfks = "bcfks://file";
-            credStoreFileName = crendentialProviderPrefixBcfks + credStoreFileName;
-        }
-
-        keyStorePathPassword   = CredentialReader.getDecryptedString(credStoreFileName, SSL_KEYSTORE_PATH_PASSWORD_ALIAS, keyStoreType);
-        trustStorePathPassword = CredentialReader.getDecryptedString(credStoreFileName, SSL_TRUSTSTORE_PATH_PASSWORD_ALIAS, trustStoreType);
         portNum                = Integer.parseInt(prop.getProperty(REMOTE_LOGIN_AUTH_SERVICE_PORT_PARAM));
         String validatorProg   = prop.getProperty(CRED_VALIDATOR_PROG);
 
@@ -349,6 +341,78 @@ public class UnixAuthenticationService {
 
         String requireClientAuthProp = prop.getProperty(UNIXAUTH_REQUIRE_CLIENT_AUTH_PARAM, "false");
         requireClientAuth = requireClientAuthProp.trim().equalsIgnoreCase("true");
+    }
+
+    /**
+     * Resolves the keystore and truststore passwords of the TLS listener from their optional
+     * password.credential.file / password.alias pairs, then from the legacy credstore file. When both
+     * properties of a pair are blank, the pair is not consulted at all and the legacy credstore read
+     * provides the password exactly as before. When the pair is set, the credential store is asked
+     * first: its value is used as is, while a half pair, a store miss or a store error falls back to
+     * the unchanged legacy credstore read after exactly one warning without the secret. The legacy
+     * credstore file (and its preconditions) is only needed for the passwords the pairs do not supply.
+     * The resolved values are written into the fields only after the legacy block has succeeded, so a
+     * thrown precondition leaves the fields untouched.
+     */
+    void resolveStorePasswords(Properties prop) {
+        String credStoreFileName = prop.getProperty(CREDSTORE_FILENAME_PARAM);
+        keyStoreType   = prop.getProperty(SSL_KEYSTORE_FILE_TYPE_PARAM, KeyStore.getDefaultType());
+        trustStoreType = prop.getProperty(SSL_TRUSTSTORE_FILE_TYPE_PARAM, KeyStore.getDefaultType());
+
+        String keyStorePassword   = resolvePasswordCredentialPair(prop, SSL_KEYSTORE_PATH_PASSWORD, SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_FILE, SSL_KEYSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS);
+        String trustStorePassword = resolvePasswordCredentialPair(prop, SSL_TRUSTSTORE_PATH_PASSWORD, SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_FILE, SSL_TRUSTSTORE_PATH_PASSWORD_CREDENTIAL_ALIAS);
+
+        if (keyStorePassword == CREDENTIAL_PAIR_SENTINEL || trustStorePassword == CREDENTIAL_PAIR_SENTINEL) {
+            // at least one password still needs the legacy credstore; its preconditions and reads are unchanged
+            if (credStoreFileName == null) {
+                throw new RuntimeException("Credential file is not defined. param = [" + CREDSTORE_FILENAME_PARAM + "]");
+            }
+
+            File credFile = new File(credStoreFileName);
+
+            if (!credFile.exists()) {
+                throw new RuntimeException("Credential file [" + credStoreFileName + "]: does not exists.");
+            }
+
+            if (!credFile.canRead()) {
+                throw new RuntimeException("Credential file [" + credStoreFileName + "]: can not be read.");
+            }
+
+            if ("bcfks".equalsIgnoreCase(keyStoreType)) {
+                String crendentialProviderPrefixBcfks = "bcfks://file";
+                credStoreFileName = crendentialProviderPrefixBcfks + credStoreFileName;
+            }
+
+            if (keyStorePassword == CREDENTIAL_PAIR_SENTINEL) {
+                keyStorePassword = CredentialReader.getDecryptedString(credStoreFileName, SSL_KEYSTORE_PATH_PASSWORD_ALIAS, keyStoreType);
+            }
+
+            if (trustStorePassword == CREDENTIAL_PAIR_SENTINEL) {
+                trustStorePassword = CredentialReader.getDecryptedString(credStoreFileName, SSL_TRUSTSTORE_PATH_PASSWORD_ALIAS, trustStoreType);
+            }
+        }
+
+        keyStorePathPassword   = keyStorePassword;
+        trustStorePathPassword = trustStorePassword;
+    }
+
+    /**
+     * Resolves the optional password.credential.file / password.alias pair of a password property before
+     * the legacy credstore read. When both properties of the pair are blank, the sentinel is returned
+     * without consulting the credential store, so the legacy read keeps running as before. Otherwise the
+     * shared resolver is asked with the sentinel as the raw password: a result that is not the sentinel
+     * (reference comparison) is the value read from the store, while the sentinel means the pair could
+     * not be resolved (exactly one warning without the secret was logged) and the legacy read must run.
+     */
+    private static String resolvePasswordCredentialPair(Properties prop, String passwordProperty, String credentialFileProperty, String aliasProperty) {
+        String credentialFile = prop.getProperty(credentialFileProperty);
+        String alias          = prop.getProperty(aliasProperty);
+
+        if (StringUtils.isBlank(credentialFile) && StringUtils.isBlank(alias)) {
+            return CREDENTIAL_PAIR_SENTINEL;
+        }
+
+        return RangerPasswordResolver.resolve(CREDENTIAL_PAIR_SENTINEL, credentialFile, alias, passwordProperty, LOG);
     }
 
     private InputStream getFileInputStream(String path) throws FileNotFoundException {
